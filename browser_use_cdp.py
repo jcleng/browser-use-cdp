@@ -4,10 +4,16 @@
 This program never starts Chrome. Configure the existing browser with CDP_HOST/CDP_PORT.
 """
 from __future__ import annotations
-import asyncio, json, os, sys, urllib.request, uuid
+import asyncio, json, logging, os, sys, traceback, urllib.request, uuid
 from typing import Any
 import websockets
 from aiohttp import web
+
+logging.basicConfig(
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("browser-use-cdp")
 
 CDP_HOST = os.getenv("CDP_HOST", "127.0.0.1")
 CDP_PORT = int(os.getenv("CDP_PORT", "9222"))
@@ -20,7 +26,9 @@ class CDP:
         self.ws_url, self.ws, self.seq = ws_url, None, 0
 
     async def connect(self):
+        log.info("CDP connecting: %s", self.ws_url)
         self.ws = await websockets.connect(self.ws_url, max_size=32 * 1024 * 1024)
+        log.info("CDP connected: %s", self.ws_url)
 
     async def call(self, method: str, params: dict | None = None):
         self.seq += 1
@@ -43,6 +51,7 @@ class CDP:
 
 async def json_url(path: str):
     url = f"http://{CDP_HOST}:{CDP_PORT}{path}"
+    log.info("CDP HTTP GET %s", url)
     def read():
         with urllib.request.urlopen(url, timeout=3) as response:
             return json.load(response)
@@ -86,12 +95,15 @@ class BrowserSession:
         self.target: dict | None = None
 
     async def ready(self):
+        log.info("Selecting CDP page target")
         pages = [t for t in await cdp_tabs() if t.get("type") == "page"]
         if not pages:
+            log.error("No page target found at CDP endpoint %s:%s", CDP_HOST, CDP_PORT)
             raise RuntimeError("No page target found at the CDP endpoint")
         selected = self.target if self.target in pages else pages[0]
         if not self.browser or self.browser.ws_url != selected.get("webSocketDebuggerUrl"):
             self.target = selected
+            log.info("Selected target title=%r url=%r type=%r ws=%s", selected.get("title"), selected.get("url"), selected.get("type"), selected.get("webSocketDebuggerUrl"))
             self.browser = CDP(selected["webSocketDebuggerUrl"])
             await self.browser.connect()
             await self.browser.call("Runtime.enable")
@@ -174,17 +186,22 @@ def rpc_response(request: dict, result: Any = None, error: dict | None = None):
     return out
 
 async def http_mcp(request: web.Request):
-    if request.method == "DELETE":
+    request_id = uuid.uuid4().hex[:8]
+    log.info("MCP request id=%s method=%s path=%s remote=%s content_type=%s accept=%s session=%s", request_id, request.method, request.path, request.remote, request.headers.get("Content-Type"), request.headers.get("Accept"), request.headers.get("Mcp-Session-Id"))
+    if request.method == "DELETE": 
         sid = request.headers.get("Mcp-Session-Id")
         if sid: mcp.sessions.pop(sid, None)
         return web.Response(status=200)
     if request.method != "POST":
         return web.Response(status=405, headers={"Allow": "POST, DELETE"}, text="MCP uses POST")
     try:
-        body = await request.json()
+        raw = await request.read()
+        log.debug("MCP request id=%s body=%s", request_id, raw[:4000])
+        body = json.loads(raw)
         if isinstance(body, list):
             return web.json_response([await one_rpc(x, request) for x in body])
         response = await one_rpc(body, request)
+        log.info("MCP request id=%s rpc=%s response=%s", request_id, body.get("method"), "notification" if response is None else "ok")
         if response is None: return web.Response(status=202)
         # web.json_response sets Content-Type itself. Passing Content-Type again
         # through headers makes aiohttp reject the response.
@@ -195,16 +212,20 @@ async def http_mcp(request: web.Request):
             headers["Mcp-Session-Id"] = sid
         return web.json_response(response, headers=headers)
     except Exception as e:
+        log.error("MCP request id=%s failed: %s", request_id, e, exc_info=True)
         return web.json_response({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":str(e)}}, status=400)
 
 async def one_rpc(body: dict, request: web.Request):
+    log.info("RPC method=%s id=%r", body.get("method"), body.get("id"))
     sid = request.headers.get("Mcp-Session-Id")
     session = mcp.sessions.get(sid) if sid else None
     try: return None if body.get("id") is None else rpc_response(body, await mcp.dispatch(body, session))
-    except Exception as e: return rpc_response(body, error={"code":-32000,"message":str(e)})
+    except Exception as e:
+        log.error("RPC method=%s failed: %s", body.get("method"), e, exc_info=True)
+        return rpc_response(body, error={"code":-32000,"message":str(e)})
 
 async def main():
-    print(f"CDP target: {CDP_HOST}:{CDP_PORT}; MCP Streamable HTTP: http://{MCP_HOST}:{MCP_PORT}/mcp", file=sys.stderr)
+    log.info("Starting browser-use-cdp CDP=%s:%s MCP=http://%s:%s/mcp", CDP_HOST, CDP_PORT, MCP_HOST, MCP_PORT)
     app = web.Application()
     app.router.add_route("*", "/mcp", http_mcp)
     app.router.add_get("/health", lambda _: web.json_response({"ok": True, "cdp": f"{CDP_HOST}:{CDP_PORT}"}))
