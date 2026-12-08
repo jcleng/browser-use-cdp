@@ -118,6 +118,7 @@ TOOLS = [
  {"name":"browser_tabs","description":"List or select tabs.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","select"]},"index":{"type":"integer"}}}},
  {"name":"browser_evaluate","description":"Evaluate JavaScript in the page.","inputSchema":{"type":"object","properties":{"function":{"type":"string"},"ref":{"type":"string"}},"required":["function"]}},
  {"name":"browser_take_screenshot","description":"Take a screenshot.","inputSchema":{"type":"object","properties":{}}},
+ {"name":"browser_cdp","description":"Send a raw Chrome DevTools Protocol command to the currently selected page target. Use this when the other browser tools do not expose the CDP capability you need. The method is a CDP method such as Runtime.evaluate, Emulation.setDeviceMetricsOverride, Network.setExtraHTTPHeaders, DOM.getDocument, or Page.printToPDF. Params must be the native CDP parameter object. This tool only sends commands to the selected page target and does not start a browser.","inputSchema":{"type":"object","properties":{"method":{"type":"string","description":"Native CDP method, for example Runtime.evaluate"},"params":{"type":"object","description":"Native CDP method parameters"}},"required":["method"]}},
 ]
 
 class BrowserSession:
@@ -185,6 +186,17 @@ class BrowserSession:
         if name == "browser_take_screenshot":
             data = (await b.call("Page.captureScreenshot", {"format": "png"}))["data"]
             return {"type": "image", "data": data, "mimeType": "image/png"}
+        if name == "browser_cdp":
+            method = args.get("method")
+            params = args.get("params") or {}
+            if not isinstance(method, str) or not method or "." not in method:
+                raise RuntimeError("browser_cdp method must be a non-empty CDP method such as Runtime.evaluate")
+            if not isinstance(params, dict):
+                raise RuntimeError("browser_cdp params must be a JSON object")
+            log.info("Raw CDP command target=%s method=%s params=%s", self.target.get("id") if self.target else None, method, params)
+            result = await b.call(method, params)
+            log.info("Raw CDP command completed method=%s result_keys=%s", method, list(result) if isinstance(result, dict) else type(result).__name__)
+            return json.dumps(result, ensure_ascii=False, indent=2)
         raise RuntimeError("unknown tool " + name)
 
 class MCP:
