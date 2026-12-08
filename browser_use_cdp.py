@@ -6,8 +6,7 @@ This program never starts Chrome. Configure the existing browser with CDP_HOST/C
 from __future__ import annotations
 import asyncio, json, logging, os, platform, socket, sys, traceback, urllib.error, urllib.request, uuid
 from typing import Any
-import websockets
-from aiohttp import web
+from aiohttp import ClientSession, WSMsgType, web
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -23,19 +22,35 @@ PROTOCOL = "2024-11-05"
 
 class CDP:
     def __init__(self, ws_url: str):
-        self.ws_url, self.ws, self.seq = ws_url, None, 0
+        self.ws_url, self.session, self.ws, self.seq = ws_url, None, None, 0
 
     async def connect(self):
         log.info("CDP connecting: %s", self.ws_url)
-        self.ws = await websockets.connect(self.ws_url, max_size=32 * 1024 * 1024)
+        self.session = ClientSession()
+        self.ws = await self.session.ws_connect(self.ws_url, max_msg_size=32 * 1024 * 1024)
         log.info("CDP connected: %s", self.ws_url)
+
+    async def close(self):
+        if self.ws is not None:
+            await self.ws.close()
+        if self.session is not None:
+            await self.session.close()
+        self.ws = self.session = None
 
     async def call(self, method: str, params: dict | None = None):
         self.seq += 1
         ident = self.seq
-        await self.ws.send(json.dumps({"id": ident, "method": method, "params": params or {}}))
+        await self.ws.send_str(json.dumps({"id": ident, "method": method, "params": params or {}}))
         while True:
-            msg = json.loads(await self.ws.recv())
+            message = await self.ws.receive()
+            if message.type == WSMsgType.TEXT:
+                msg = json.loads(message.data)
+            elif message.type == WSMsgType.BINARY:
+                msg = json.loads(message.data)
+            elif message.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                raise RuntimeError(f"CDP WebSocket closed while waiting for {method}: {message.type}")
+            else:
+                continue
             if msg.get("id") == ident:
                 if "error" in msg:
                     raise RuntimeError(msg["error"].get("message", str(msg["error"])))
@@ -159,7 +174,7 @@ class BrowserSession:
             if args.get("action", "list") == "select":
                 self.target = ts[args["index"]]
                 if self.browser:
-                    await self.browser.ws.close()
+                    await self.browser.close()
                 self.browser = None
                 await self.ready()
             return "\n".join(f"{i}: {t.get('title')} {t.get('url')}" for i, t in enumerate(ts))
