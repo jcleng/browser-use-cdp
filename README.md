@@ -22,7 +22,7 @@ pip install -r requirements.txt
 python browser_use_cdp.py
 ```
 
-The MCP transport is WebSocket JSON-RPC at `ws://127.0.0.1:8765`. The tool names follow `agent-browser-use`: `browser_snapshot` returns refs such as `e1`, and actions use those refs.
+The MCP transport is Streamable HTTP at `http://127.0.0.1:8765/mcp` (POST/DELETE with `Mcp-Session-Id`). The tool names follow `agent-browser-use`: `browser_snapshot` returns refs such as `e1`, and actions use those refs.
 
 ## Current tools
 
