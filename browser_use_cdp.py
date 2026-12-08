@@ -4,7 +4,7 @@
 This program never starts Chrome. Configure the existing browser with CDP_HOST/CDP_PORT.
 """
 from __future__ import annotations
-import asyncio, json, logging, os, sys, traceback, urllib.request, uuid
+import asyncio, json, logging, os, platform, socket, sys, traceback, urllib.error, urllib.request, uuid
 from typing import Any
 import websockets
 from aiohttp import web
@@ -51,10 +51,26 @@ class CDP:
 
 async def json_url(path: str):
     url = f"http://{CDP_HOST}:{CDP_PORT}{path}"
-    log.info("CDP HTTP GET %s", url)
+    log.info("CDP HTTP GET start url=%s host=%s port=%s path=%s", url, CDP_HOST, CDP_PORT, path)
     def read():
-        with urllib.request.urlopen(url, timeout=3) as response:
-            return json.load(response)
+        try:
+            with urllib.request.urlopen(url, timeout=3) as response:
+                data = json.load(response)
+                log.info("CDP HTTP GET success url=%s status=%s content_type=%s", url, response.status, response.headers.get("Content-Type"))
+                return data
+        except urllib.error.HTTPError as e:
+            log.error("CDP HTTP rejected url=%s status=%s reason=%s body=%s", url, e.code, e.reason, e.read(1000))
+            raise RuntimeError(f"CDP HTTP endpoint rejected {url}: HTTP {e.code} {e.reason}") from e
+        except urllib.error.URLError as e:
+            reason = getattr(e, "reason", e)
+            log.error("CDP HTTP connection refused/unreachable url=%s reason_type=%s reason=%r", url, type(reason).__name__, reason, exc_info=True)
+            raise RuntimeError(f"Cannot connect to CDP HTTP endpoint {url}: {reason}") from e
+        except TimeoutError as e:
+            log.error("CDP HTTP timeout url=%s timeout_seconds=3", url, exc_info=True)
+            raise RuntimeError(f"Timed out connecting to CDP HTTP endpoint {url}") from e
+        except Exception as e:
+            log.error("CDP HTTP unexpected failure url=%s error_type=%s error=%s", url, type(e).__name__, e, exc_info=True)
+            raise
     return await asyncio.to_thread(read)
 
 async def cdp_version() -> str:
@@ -201,7 +217,8 @@ async def http_mcp(request: web.Request):
         if isinstance(body, list):
             return web.json_response([await one_rpc(x, request) for x in body])
         response = await one_rpc(body, request)
-        log.info("MCP request id=%s rpc=%s response=%s", request_id, body.get("method"), "notification" if response is None else "ok")
+        response_kind = "notification" if response is None else ("error" if "error" in response else "result")
+        log.info("MCP request id=%s rpc=%s response_kind=%s response_code=%s", request_id, body.get("method"), response_kind, response.get("error", {}).get("code") if isinstance(response, dict) and "error" in response else 200)
         if response is None: return web.Response(status=202)
         # web.json_response sets Content-Type itself. Passing Content-Type again
         # through headers makes aiohttp reject the response.
@@ -221,11 +238,12 @@ async def one_rpc(body: dict, request: web.Request):
     session = mcp.sessions.get(sid) if sid else None
     try: return None if body.get("id") is None else rpc_response(body, await mcp.dispatch(body, session))
     except Exception as e:
-        log.error("RPC method=%s failed: %s", body.get("method"), e, exc_info=True)
+        log.error("RPC method=%s rejected error_type=%s error=%s", body.get("method"), type(e).__name__, e, exc_info=True)
         return rpc_response(body, error={"code":-32000,"message":str(e)})
 
 async def main():
-    log.info("Starting browser-use-cdp CDP=%s:%s MCP=http://%s:%s/mcp", CDP_HOST, CDP_PORT, MCP_HOST, MCP_PORT)
+    log.info("Starting browser-use-cdp python=%s platform=%s cwd=%s CDP=%s:%s MCP=http://%s:%s/mcp", sys.executable, platform.platform(), os.getcwd(), CDP_HOST, CDP_PORT, MCP_HOST, MCP_PORT)
+    log.info("Important: CDP_HOST/CDP_PORT must be reachable from this Python process; 127.0.0.1 means the machine running Python, not necessarily WSL/Docker/Windows host")
     app = web.Application()
     app.router.add_route("*", "/mcp", http_mcp)
     app.router.add_get("/health", lambda _: web.json_response({"ok": True, "cdp": f"{CDP_HOST}:{CDP_PORT}"}))
