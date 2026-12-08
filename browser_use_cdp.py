@@ -186,7 +186,9 @@ async def http_mcp(request: web.Request):
             return web.json_response([await one_rpc(x, request) for x in body])
         response = await one_rpc(body, request)
         if response is None: return web.Response(status=202)
-        headers = {"Content-Type": "application/json"}
+        # web.json_response sets Content-Type itself. Passing Content-Type again
+        # through headers makes aiohttp reject the response.
+        headers = {}
         if body.get("method") == "initialize":
             sid = uuid.uuid4().hex
             mcp.sessions[sid] = BrowserSession()
