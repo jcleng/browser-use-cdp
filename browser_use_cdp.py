@@ -41,11 +41,17 @@ class CDP:
             await self.session.close()
         self.ws = self.session = None
 
-    async def call(self, method: str, params: dict | None = None):
+    async def call(self, method: str, params: dict | None = None, session_id: str | None = None):
         async with self._lock:
             self.seq += 1
             ident = self.seq
-            await self.ws.send_str(json.dumps({"id": ident, "method": method, "params": params or {}}))
+            payload: dict[str, Any] = {"id": ident, "method": method, "params": params or {}}
+            # Flattened sessions: commands addressed to an attached target (an
+            # out-of-process iframe, for example) carry its sessionId at the top
+            # level, and so do their replies.
+            if session_id:
+                payload["sessionId"] = session_id
+            await self.ws.send_str(json.dumps(payload))
             while True:
                 message = await self.ws.receive()
                 if message.type == WSMsgType.TEXT:
@@ -121,7 +127,40 @@ async def cdp_tabs():
     return await json_url("/json/list")
 
 def ref_expr(ref: str) -> str:
-    return f"document.querySelector('[data-abu-ref={json.dumps(ref)}]')"
+    """An expression resolving a ref to its element, searching nested
+    same-origin frames too.
+
+    Elements inside a same-origin iframe are stamped on that frame's document, so
+    a plain document.querySelector in the top document would miss them. The
+    lookup therefore walks same-origin iframe documents as a fallback; access to a
+    cross-origin document throws and is simply skipped.
+    """
+    selector = json.dumps(f"[data-abu-ref={split_ref(ref)[1]}]")
+    return (
+        "(()=>{const sel=" + selector + ";"
+        "const hit=e=>e&&e.isConnected?e:null;"
+        "let found=hit(document.querySelector(sel));if(found)return found;"
+        "const queue=[document];const seen=new Set();"
+        "while(queue.length){const d=queue.shift();if(!d||seen.has(d))continue;seen.add(d);"
+        "for(const f of d.querySelectorAll('iframe,frame')){"
+        "let doc=null;try{doc=f.contentDocument;}catch(_){doc=null;}"
+        "if(!doc)continue;"
+        "const el=hit(doc.querySelector(sel));if(el)return el;"
+        "queue.push(doc);}}"
+        "return null;})()"
+    )
+
+def split_ref(ref: str) -> tuple[str | None, str]:
+    """Split a ref into (frame alias, local ref).
+
+    Main-frame refs stay bare ("e5"). Refs inside cross-origin frames are
+    prefixed with the frame alias ("f2e5") so actions can be routed to the right
+    execution context; the local ref used inside that frame is "e5".
+    """
+    head, sep, tail = ref.partition("e")
+    if sep and head.startswith("f") and head[1:].isdigit():
+        return head, "e" + tail
+    return None, ref
 
 # Snapshot script.
 #
@@ -133,6 +172,10 @@ def ref_expr(ref: str) -> str:
 # pick a value.
 SNAPSHOT_JS = r'''(() => {
   let n=0, out=[]; const seen=new WeakSet();
+  // Modern apps (and Stripe Elements in particular) nest inputs 20+ levels deep,
+  // so the depth cap has to be generous. A total element cap keeps huge pages
+  // from producing an unusable result.
+  const MAX_DEPTH = 40, MAX_ITEMS = 800;
   const INTERACTIVE = {A:1,BUTTON:1,INPUT:1,TEXTAREA:1,SELECT:1,OPTION:1,LABEL:1,SUMMARY:1};
   const ROLES = {A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox'};
   function txt(v){ return typeof v === 'string' ? v.trim().replace(/\s+/g,' ') : ''; }
@@ -162,7 +205,7 @@ SNAPSHOT_JS = r'''(() => {
       || '';
   }
   function walk(e, depth=0){
-    if (!e || seen.has(e) || depth > 14) return; seen.add(e);
+    if (!e || seen.has(e) || depth > MAX_DEPTH || out.length >= MAX_ITEMS) return; seen.add(e);
     const role = (e.getAttribute && e.getAttribute('role')) || ROLES[e.tagName] || '';
     const interactive = INTERACTIVE[e.tagName] || (e.hasAttribute && e.hasAttribute('onclick'))
       || (e.getAttribute && e.getAttribute('tabindex') !== null);
@@ -184,6 +227,14 @@ SNAPSHOT_JS = r'''(() => {
       }
       out.push(item);
     }
+    // Recurse into same-origin iframes. Cross-origin frames throw on
+    // contentDocument access and are collected separately over CDP.
+    if (e.tagName === 'IFRAME' || e.tagName === 'FRAME') {
+      let doc = null;
+      try { doc = e.contentDocument; } catch (_) { doc = null; }
+      if (doc && doc.body) walk(doc.body, depth+1);
+      return;
+    }
     for(const c of e.children || []) walk(c, depth+1);
   }
   walk(document.body);
@@ -192,7 +243,7 @@ SNAPSHOT_JS = r'''(() => {
 
 TOOLS = [
  {"name":"browser_navigate","description":"Navigate the current tab.","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}},
- {"name":"browser_snapshot","description":"Return the actionable elements of the page with refs. The result is a JSON object {count, url, elements}; use the refs from elements with the action tools. Refs are invalidated by navigation or reload, so call this again after such a change.","inputSchema":{"type":"object","properties":{}}},
+ {"name":"browser_snapshot","description":"Return the actionable elements of the page with refs, including elements inside same-origin and cross-origin iframes. The result is a JSON object {count, url, elements} and, when the page has cross-origin frames, a frames map of alias -> frame URL. Elements inside a cross-origin frame carry a frame field and a prefixed ref such as f2e5; pass that ref unchanged to the action tools, which route it back to the right frame. Refs are invalidated by navigation or reload, so call this again after such a change.","inputSchema":{"type":"object","properties":{}}},
  {"name":"browser_click","description":"Click an element by ref.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clickCount":{"type":"integer","default":1}},"required":["ref"]}},
  {"name":"browser_type","description":"Replace and type into an element by ref.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"text":{"type":"string"},"submit":{"type":"boolean"}},"required":["ref","text"]}},
  {"name":"browser_press_key","description":"Press a key through CDP.","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}},
@@ -228,6 +279,16 @@ class BrowserSession:
         self._ref_url: str | None = None
         self._ref_doc_id: int | None = None
         self._ref_count = 0
+        # Cross-origin iframe support. Same-origin frames are walked by SNAPSHOT_JS
+        # directly; cross-origin ones are only reachable over CDP, so each gets an
+        # isolated world whose executionContextId refs are prefixed with f<N>
+        # (e.g. f2e5). Cleared on every snapshot.
+        self._frame_contexts: dict[str, int] = {}
+        self._frame_urls: dict[str, str] = {}
+        # Out-of-process iframes are separate targets: they are reached through an
+        # attached flatten session on a browser-level connection, keyed by alias.
+        self._frame_sessions: dict[str, dict[str, str]] = {}
+        self._browser_conn: CDP | None = None
 
     async def ready(self):
         async with self._ready_lock:
@@ -336,9 +397,198 @@ class BrowserSession:
             "blocking it); retry with newWindow: true"
         )
 
+    async def _browser_connection(self):
+        """A persistent browser-level connection, used to attach OOPIF targets."""
+        if self._browser_conn is None or self._browser_conn.ws is None:
+            self._browser_conn = CDP(rebase_ws_url(await cdp_version()))
+            await self._browser_conn.connect()
+        return self._browser_conn
+
+    async def _detach_frames(self):
+        """Drop previously attached out-of-process iframe sessions."""
+        if not self._frame_sessions:
+            return
+        conn = self._browser_conn
+        for alias, info in list(self._frame_sessions.items()):
+            try:
+                if conn is not None and conn.ws is not None:
+                    await conn.call("Target.detachFromTarget", {"sessionId": info["sessionId"]})
+            except Exception as e:
+                log.debug("detach %s failed: %s", alias, e)
+        self._frame_sessions.clear()
+
+    async def _collect_frames(self):
+        """Enumerate child frames that JS in the top document cannot reach.
+
+        Two mechanisms are needed because Chrome splits frames by process:
+
+        * Same-origin frames share the renderer, so SNAPSHOT_JS already walks
+          them through contentDocument. Enumerating them again here would report
+          every element twice, so they are skipped.
+        * Cross-origin frames are out-of-process (OOPIF) when site isolation is
+          on. They do not appear in Page.getFrameTree of the page target; they are
+          separate targets that must be attached over a browser-level connection.
+
+        Returns a list of (alias, url) for frames reachable only over CDP.
+        """
+        found: list[tuple[str, str]] = []
+        await self._detach_frames()
+        self._frame_contexts.clear()
+        self._frame_urls.clear()
+
+        # Frames advertised in the page target's own frame tree (same-process
+        # cross-origin frames, e.g. when site isolation is disabled).
+        try:
+            tree = (await self.browser.call("Page.getFrameTree", {})).get("frameTree", {})
+        except Exception as e:
+            log.debug("Page.getFrameTree failed: %s", e)
+            tree = {}
+
+        main_frame = tree.get("frame", {})
+        main_id = main_frame.get("id")
+
+        def origin_of(frame: dict):
+            origin = frame.get("securityOrigin")
+            if origin:
+                return origin
+            url = frame.get("url") or ""
+            try:
+                parts = urlsplit(url)
+                return f"{parts.scheme}://{parts.netloc}" if parts.scheme in ("http", "https") else None
+            except Exception:
+                return None
+
+        main_origin = origin_of(main_frame)
+        index = 0
+
+        async def visit(node: dict):
+            nonlocal index
+            frame = node.get("frame", {})
+            for child in node.get("childFrames") or []:
+                await visit(child)
+            if frame.get("id") and frame.get("id") != main_id:
+                url = frame.get("url") or ""
+                child_origin = origin_of(frame)
+                same_origin = child_origin is not None and child_origin == main_origin
+                if not same_origin and not url.startswith("about:"):
+                    index += 1
+                    alias = f"f{index}"
+                    try:
+                        world = await self.browser.call("Page.createIsolatedWorld", {
+                            "frameId": frame["id"],
+                            "worldName": f"abu-{alias}",
+                            "grantUniveralAccess": False,
+                        })
+                        ctx = world.get("executionContextId")
+                        if ctx:
+                            self._frame_contexts[alias] = ctx
+                            self._frame_urls[alias] = url
+                            found.append((alias, url))
+                    except Exception as e:
+                        log.debug("isolated world failed for %s: %s", url, e)
+
+        for child in tree.get("childFrames") or []:
+            await visit(child)
+
+        # Out-of-process frames: match the iframe src values visible in the top
+        # document against iframe targets exposed by the browser.
+        try:
+            srcs = await self.browser.js(
+                "Array.from(document.querySelectorAll('iframe,frame'))"
+                ".map(f=>f.src||'').filter(Boolean)"
+            ) or []
+        except Exception:
+            srcs = []
+        if not srcs:
+            return found
+        try:
+            conn = await self._browser_connection()
+            infos = (await conn.call("Target.getTargets")).get("targetInfos", [])
+        except Exception as e:
+            log.debug("Target.getTargets failed: %s", e)
+            return found
+
+        already = set(self._frame_urls.values())
+        for info in infos:
+            if info.get("type") != "iframe":
+                continue
+            url = info.get("url") or ""
+            if not url or url in already:
+                continue
+            if url not in srcs:
+                continue
+            index += 1
+            alias = f"f{index}"
+            try:
+                attached = await conn.call("Target.attachToTarget", {
+                    "targetId": info["targetId"], "flatten": True,
+                })
+                session_id = attached.get("sessionId")
+                if not session_id:
+                    continue
+                # These sessions only need DOM/Runtime access, not page events.
+                await conn.call("Runtime.enable", {}, session_id=session_id)
+                self._frame_sessions[alias] = {
+                    "sessionId": session_id, "targetId": info["targetId"], "url": url,
+                }
+                self._frame_urls[alias] = url
+                already.add(url)
+                found.append((alias, url))
+            except Exception as e:
+                log.debug("attach failed for %s: %s", url, e)
+
+        return found
+
+    async def _js_in_context(self, context_id: int, expression: str):
+        """Evaluate an expression inside a specific frame's execution context."""
+        result = await self.browser.call("Runtime.evaluate", {
+            "expression": expression,
+            "contextId": context_id,
+            "returnByValue": True,
+            "awaitPromise": True,
+        })
+        if "exceptionDetails" in result:
+            raise RuntimeError(result["exceptionDetails"].get("text", "frame evaluation failed"))
+        return result.get("result", {}).get("value")
+
+    async def _js_in_session(self, session_id: str, expression: str):
+        """Evaluate an expression inside an attached out-of-process frame."""
+        conn = await self._browser_connection()
+        result = await conn.call("Runtime.evaluate", {
+            "expression": expression,
+            "returnByValue": True,
+            "awaitPromise": True,
+        }, session_id=session_id)
+        if "exceptionDetails" in result:
+            raise RuntimeError(result["exceptionDetails"].get("text", "frame evaluation failed"))
+        return result.get("result", {}).get("value")
+
     async def snapshot(self):
         items = await self.browser.js(SNAPSHOT_JS)
         items = items or []
+
+        # Cross-origin frames: snapshot each one and prefix its refs with the frame
+        # alias so actions can be routed back (isolated world or attached OOPIF).
+        frames = await self._collect_frames()
+        for alias, url in frames:
+            try:
+                if alias in self._frame_sessions:
+                    sub = await self._js_in_session(self._frame_sessions[alias]["sessionId"], SNAPSHOT_JS)
+                elif alias in self._frame_contexts:
+                    sub = await self._js_in_context(self._frame_contexts[alias], SNAPSHOT_JS)
+                else:
+                    continue
+            except Exception as e:
+                log.debug("frame snapshot failed for %s (%s): %s", alias, url, e)
+                continue
+            for item in sub or []:
+                inner = item.get("ref", "")
+                item["ref"] = f"{alias}{inner}" if inner.startswith("e") else inner
+                item["frame"] = alias
+                if url:
+                    item["frameUrl"] = url
+                items.append(item)
+
         # Remember which document produced these refs.
         try:
             self._ref_url = await self.browser.js("location.href")
@@ -353,6 +603,8 @@ class BrowserSession:
             "url": self._ref_url,
             "elements": items,
         }
+        if self._frame_urls:
+            payload["frames"] = {alias: self._frame_urls[alias] for alias in sorted(self._frame_urls)}
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     async def _document_marker(self):
@@ -390,6 +642,43 @@ class BrowserSession:
         return (f"ref {ref} not found in the current page. It may have been removed "
                 f"or never existed. Call browser_snapshot to list current elements.")
 
+    async def explain_missing_ref(self, ref: str) -> str:
+        """Explain a failed lookup that may involve an iframe."""
+        alias, _ = split_ref(ref)
+        if alias is not None:
+            if alias not in self._frame_contexts and alias not in self._frame_sessions:
+                return (f"ref {ref} targets frame {alias}, which is not present any more. "
+                        f"Child frames are re-enumerated on every snapshot, so a frame that "
+                        f"was removed or navigated away cannot be addressed. Call "
+                        f"browser_snapshot and use the new refs.")
+            url = self._frame_urls.get(alias, "")
+            return (f"ref {ref} was not found inside frame {alias} ({url}). The element may "
+                    f"have been removed or re-rendered. Call browser_snapshot for the current "
+                    f"elements of that frame.")
+        return await self.explain_stale_ref(ref)
+
+    async def js_for_ref(self, ref: str, expression: str):
+        """Evaluate an expression addressed to a ref, in the ref's own frame.
+
+        Main-frame refs run in the page context. Frame-prefixed refs run inside that
+        frame, either in its isolated world (same-process cross-origin frame) or in
+        its attached OOPIF session.
+        """
+        alias, _ = split_ref(ref)
+        if alias is None:
+            return await self.browser.js(expression)
+        if alias not in self._frame_sessions and alias not in self._frame_contexts:
+            # Unknown frame alias: the frame list is rebuilt on every snapshot.
+            await self.snapshot()
+            if alias not in self._frame_sessions and alias not in self._frame_contexts:
+                raise RuntimeError(
+                    f"frame {alias} is no longer available (it was removed or the page "
+                    f"changed). Call browser_snapshot and use the new refs."
+                )
+        if alias in self._frame_sessions:
+            return await self._js_in_session(self._frame_sessions[alias]["sessionId"], expression)
+        return await self._js_in_context(self._frame_contexts[alias], expression)
+
     async def maybe_snapshot(self, args: dict, snapshot_text: str | None = None):
         """Return the full snapshot only when the caller asked for it.
 
@@ -420,14 +709,49 @@ class BrowserSession:
         return False
 
     async def element_box(self, ref: str):
-        """Center coordinates of a ref'd element in CSS pixels, or None."""
-        value = await self.browser.js(f"(()=>{{const e={ref_expr(ref)};if(!e)return null;"
-                                       "e.scrollIntoView({block:'center',inline:'center'});"
-                                       "const r=e.getBoundingClientRect();"
-                                       "return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height};})()")
+        """Center coordinates of a ref'd element in CSS pixels of the top viewport.
+
+        For elements inside a cross-origin frame the rect returned by
+        getBoundingClientRect() is relative to that frame's own viewport, so the
+        frame's offset inside the top document is added to get real mouse
+        coordinates.
+        """
+        expr = (f"(()=>{{const e={ref_expr(ref)};if(!e)return null;"
+                "e.scrollIntoView({block:'center',inline:'center'});"
+                "const r=e.getBoundingClientRect();"
+                "return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height};})()")
+        value = await self.js_for_ref(ref, expr)
         if not value:
-            raise RuntimeError(await self.explain_stale_ref(ref))
+            raise RuntimeError(await self.explain_missing_ref(ref))
+        alias, _ = split_ref(ref)
+        if alias is not None:
+            offset = await self._frame_offset(alias)
+            if offset:
+                value["x"] += offset[0]
+                value["y"] += offset[1]
         return value
+
+    async def _frame_offset(self, alias: str):
+        """Offset of a child frame's viewport inside the top-level viewport."""
+        url = self._frame_urls.get(alias, "")
+        expr = ("(()=>{const out=[];"
+                "const all=document.querySelectorAll('iframe,frame');"
+                "for(const f of all){try{const r=f.getBoundingClientRect();"
+                "out.push({src:f.src||'', x:r.left, y:r.top});}catch(_){}}"
+                "return out;})()")
+        try:
+            frames = await self.browser.js(expr) or []
+        except Exception:
+            return None
+        # Match on the frame URL when possible; otherwise fall back to the first
+        # nested frame, which is correct for the single-frame case.
+        if url:
+            for f in frames:
+                if f.get("src") and (f["src"] == url or url.startswith(f["src"]) or f["src"].startswith(url)):
+                    return (f["x"], f["y"])
+        if frames:
+            return (frames[0]["x"], frames[0]["y"])
+        return None
 
     async def mouse_click(self, ref: str, button: str = "left", click_count: int = 1):
         """Click through Input.dispatchMouseEvent so real mouse handlers fire."""
@@ -487,21 +811,23 @@ class BrowserSession:
     async def get_text(self, args: dict):
         limit = int(args.get("maxLength") or 20000)
         if args.get("ref"):
-            if not await self.browser.js(f"(()=>!!{ref_expr(args['ref'])})()"):
-                raise RuntimeError(await self.explain_stale_ref(args["ref"]))
-            expr = (f"(()=>{{const e={ref_expr(args['ref'])};return (e.innerText||e.value||e.textContent||'').trim();}})()")
+            ref = args["ref"]
+            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+                raise RuntimeError(await self.explain_missing_ref(ref))
+            expr = f"(()=>{{const e={ref_expr(ref)};return (e.innerText||e.value||e.textContent||'').trim();}})()"
+            value = await self.js_for_ref(ref, expr) or ""
         else:
-            expr = "(() => document.body ? document.body.innerText : '')()"
-        value = await self.browser.js(expr) or ""
+            value = await self.browser.js("(() => document.body ? document.body.innerText : '')()") or ""
         if len(value) > limit:
             return value[:limit] + f"\n…[truncated, {len(value)} chars total]"
         return value
 
     async def scroll(self, args: dict):
         if args.get("ref"):
-            if not await self.browser.js(f"(()=>!!{ref_expr(args['ref'])})()"):
-                raise RuntimeError(await self.explain_stale_ref(args["ref"]))
-            await self.browser.js(f"(()=>{{const e={ref_expr(args['ref'])};e.scrollIntoView({{block:'center'}});return true}})()")
+            ref = args["ref"]
+            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+                raise RuntimeError(await self.explain_missing_ref(ref))
+            await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};e.scrollIntoView({{block:'center'}});return true}})()")
         elif args.get("down") or args.get("up"):
             pages = int(args.get("down") or 0) - int(args.get("up") or 0)
             await self.browser.js(f"window.scrollBy(0, window.innerHeight * {pages}); true")
@@ -515,9 +841,9 @@ class BrowserSession:
 
     async def select_option(self, args: dict):
         ref, values = args["ref"], args["values"]
-        if not await self.browser.js(f"(()=>!!{ref_expr(ref)})()"):
-            raise RuntimeError(await self.explain_stale_ref(ref))
-        result = await self.browser.js(
+        if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+            raise RuntimeError(await self.explain_missing_ref(ref))
+        result = await self.js_for_ref(ref,
             "(()=>{const e=" + ref_expr(ref) + ";"
             "if(e.tagName!=='SELECT')throw new Error('not a select: '+e.tagName);"
             "const want=" + json.dumps(values) + ";const picked=[];"
@@ -555,14 +881,21 @@ class BrowserSession:
 
     async def upload_file(self, args: dict):
         ref, paths = args["ref"], args["paths"]
+        _, local_ref = split_ref(ref)
         doc = await self.browser.call("DOM.getDocument", {"depth": -1, "pierce": True})
         node = await self.browser.call("DOM.querySelector", {
             "nodeId": doc["root"]["nodeId"],
-            "selector": f'[data-abu-ref="{ref}"]',
+            "selector": f'[data-abu-ref="{local_ref}"]',
         })
         node_id = node.get("nodeId")
         if not node_id:
-            raise RuntimeError(await self.explain_stale_ref(ref))
+            # The element may live in a cross-origin frame, where DOM.querySelector
+            # on the top document cannot see it.
+            raise RuntimeError(
+                f"file input {ref} was not found in the top document. "
+                f"browser_upload_file only works on file inputs in the main frame; "
+                f"refs inside cross-origin iframes cannot be targeted for upload."
+            )
         await self.browser.call("DOM.setFileInputFiles", {"nodeId": node_id, "files": paths})
         return await self.maybe_snapshot(args, f"attached {len(paths)} file(s) to {ref}")
 
@@ -601,18 +934,22 @@ class BrowserSession:
                 # (e.g. an element in a collapsed container). A stale ref cannot be
                 # fixed by a retry, so surface the explanatory message instead.
                 log.warning("real mouse click on %s failed (%s); trying DOM click", ref, e)
-                ok = await b.js(f"(()=>{{let e={ref_expr(ref)};return !!e}})()")
+                ok = await self.js_for_ref(ref, f"(()=>{{let e={ref_expr(ref)};return !!e}})()")
                 if not ok:
-                    raise RuntimeError(await self.explain_stale_ref(ref)) from e
-                await b.js(f"(()=>{{let e={ref_expr(ref)};e.click();return true}})()")
+                    raise RuntimeError(await self.explain_missing_ref(ref)) from e
+                await self.js_for_ref(ref, f"(()=>{{let e={ref_expr(ref)};e.click();return true}})()")
                 detail = f"clicked {ref} (DOM fallback)"
             return await self.maybe_snapshot(args, detail)
         if name == "browser_type":
             ref = args["ref"]
-            if not await b.js(f"(()=>!!{ref_expr(ref)})()"):
-                raise RuntimeError(await self.explain_stale_ref(ref))
+            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+                raise RuntimeError(await self.explain_missing_ref(ref))
             target_expr = ref_expr(ref)
-            await b.js(f"(()=>{{let e={target_expr};e.focus();if('value' in e)e.value='';e.dispatchEvent(new Event('input',{{bubbles:true}}));return true}})()")
+            # Focus, clear and seed the value inside the element's own frame, then
+            # insert real keystrokes so framework listeners observe the input.
+            await self.js_for_ref(ref, f"(()=>{{let e={target_expr};e.focus();"
+                                      "if('value' in e)e.value='';"
+                                      "e.dispatchEvent(new Event('input',{bubbles:true}));return true})()")
             await b.call("Input.insertText", {"text": args["text"]})
             if args.get("submit"):
                 await self.key("Enter")
@@ -678,7 +1015,8 @@ class BrowserSession:
             return "\n".join(f"{i}: {t.get('title')} {t.get('url')}" for i, t in enumerate(ts))
         if name == "browser_evaluate":
             fn, arg = args["function"], (ref_expr(args["ref"]) if args.get("ref") else "undefined")
-            value = await b.js(f"(async()=>{{let f=({fn});return typeof f==='function'?await f({arg}):f}})()")
+            expr = f"(async()=>{{let f=({fn});return typeof f==='function'?await f({arg}):f}})()"
+            value = await (self.js_for_ref(args["ref"], expr) if args.get("ref") else b.js(expr))
             return json.dumps(value, ensure_ascii=False)
         if name == "browser_take_screenshot":
             return await self.screenshot(args)
