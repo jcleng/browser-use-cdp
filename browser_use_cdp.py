@@ -150,6 +150,43 @@ def ref_expr(ref: str) -> str:
         "return null;})()"
     )
 
+def shorten_frame_url(url: str, limit: int = 120) -> str:
+    """Shorten a frame URL for display by eliding its middle with "...".
+
+    Stripe (and many payment SDKs) put their whole configuration in the URL
+    fragment, which produced ~1.7KB per element. Truncating the tail loses the
+    part that usually distinguishes two frames (an id or a script hash), so the
+    head *and* the tail are kept and only the middle is dropped.
+    """
+    if len(url) <= limit:
+        return url
+    if limit < 12:
+        return url[:limit]
+    ellipsis = "..."
+    room = limit - len(ellipsis)
+    head = room * 2 // 3
+    tail = room - head
+    return url[:head] + ellipsis + url[-tail:] if tail > 0 else url[:limit]
+
+
+def unique_short_urls(urls: dict[str, str], limit: int = 120) -> dict[str, str]:
+    """Shorten a mapping of alias -> URL while keeping distinct URLs distinct.
+
+    Eliding the middle can still collide when several frames share both a long
+    prefix and a long suffix (identical hcaptcha script URLs). When that happens
+    the alias is appended so every entry stays unambiguous.
+    """
+    short = {alias: shorten_frame_url(url, limit) for alias, url in urls.items()}
+    seen: dict[str, list[str]] = {}
+    for alias, s in short.items():
+        seen.setdefault(s, []).append(alias)
+    for s, aliases in seen.items():
+        if len(aliases) > 1:
+            # Same visible text for different frames: disambiguate by alias.
+            for alias in aliases:
+                short[alias] = f"{s} [{alias}]"
+    return short
+
 def split_ref(ref: str) -> tuple[str | None, str]:
     """Split a ref into (frame alias, local ref).
 
@@ -180,9 +217,21 @@ SNAPSHOT_JS = r'''(() => {
   const ROLES = {A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox'};
   function txt(v){ return typeof v === 'string' ? v.trim().replace(/\s+/g,' ') : ''; }
   function visible(e){
-    if (!e.getClientRects || !e.getClientRects().length) return false;
+    const rects = e.getClientRects && e.getClientRects();
+    if (!rects || !rects.length) return false;
     const s = getComputedStyle(e);
-    return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
+    if (s.visibility === 'hidden' || s.display === 'none') return false;
+    if (s.opacity !== '0') return true;
+    // opacity:0 is a common trick for stylish checkboxes/radios/switches: the real
+    // input keeps its layout box and stays clickable while a sibling span draws the
+    // visual. Dropping these made the input unreachable, e.g. Stripe's terms
+    // consent checkbox. Keep them when they still occupy space and are enabled.
+    if (e.disabled) return false;
+    const box = e.getBoundingClientRect();
+    if (!box.width || !box.height) return false;
+    // Element must not be hidden by a collapsed ancestor.
+    const target = e.offsetParent || e.getBoundingClientRect().width > 0;
+    return !!target;
   }
   function label(e){
     const byFor = e.id ? document.querySelector('label[for="' + CSS.escape(e.id) + '"]') : null;
@@ -212,9 +261,16 @@ SNAPSHOT_JS = r'''(() => {
     const vis = visible(e);
     if((role || interactive) && vis){
       const name = nameOf(e).slice(0,160);
+      const effectiveRole = role || e.tagName.toLowerCase();
+      // presentational containers with no accessible name carry no actionable
+      // information; listing them only pads the snapshot.
+      if(effectiveRole === 'presentation' && !name) {
+        for(const c of e.children || []) walk(c, depth+1);
+        return;
+      }
       const ref = 'e' + (++n);
       e.setAttribute('data-abu-ref', ref);
-      const item = {ref, role: role || e.tagName.toLowerCase(), name};
+      const item = {ref, role: effectiveRole, name};
       const tag = e.tagName;
       if (tag === 'INPUT') { item.type = e.type; if (e.type === 'checkbox' || e.type === 'radio') item.checked = e.checked; }
       if (tag === 'BUTTON' || tag === 'INPUT') { if (e.disabled) item.disabled = true; }
@@ -242,26 +298,26 @@ SNAPSHOT_JS = r'''(() => {
 })()'''
 
 TOOLS = [
- {"name":"browser_navigate","description":"Navigate the current tab.","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}},
- {"name":"browser_snapshot","description":"Return the actionable elements of the page with refs, including elements inside same-origin and cross-origin iframes. The result is a JSON object {count, url, elements} and, when the page has cross-origin frames, a frames map of alias -> frame URL. Elements inside a cross-origin frame carry a frame field and a prefixed ref such as f2e5; pass that ref unchanged to the action tools, which route it back to the right frame. Refs are invalidated by navigation or reload, so call this again after such a change.","inputSchema":{"type":"object","properties":{}}},
+ {"name":"browser_navigate","description":"Navigate the current tab.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"url":{"type":"string"}},"required":["url"]}},
+ {"name":"browser_snapshot","description":"Return the actionable elements of a page with refs, including elements inside same-origin and cross-origin iframes. The result is a JSON object {count, url, elements} and, when the page has cross-origin frames, a frames map of alias -> frame URL. Elements inside a cross-origin frame carry a frame field and a prefixed ref such as f2e5; pass that ref unchanged to the action tools, which route it back to the right frame. Pass tabId to read a specific tab without changing which tab the other tools act on; omit it to read the currently selected tab. Refs are invalidated by navigation or reload, so call this again after such a change.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to read, as returned by browser_tabs. Omit to use the currently selected tab."}}}},
  {"name":"browser_click","description":"Click an element by ref.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"button":{"type":"string","enum":["left","right","middle"],"default":"left"},"clickCount":{"type":"integer","default":1}},"required":["ref"]}},
  {"name":"browser_type","description":"Replace and type into an element by ref.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"text":{"type":"string"},"submit":{"type":"boolean"}},"required":["ref","text"]}},
- {"name":"browser_press_key","description":"Press a key through CDP.","inputSchema":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}},
+ {"name":"browser_press_key","description":"Press a key through CDP.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"key":{"type":"string"}},"required":["key"]}},
  {"name":"browser_hover","description":"Move the real mouse over an element by ref, without clicking. Use this to open hover-only menus, dropdowns and tooltips.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"]}},
  {"name":"browser_select_option","description":"Choose one or more values in a <select> element by ref. Values matching an option's value or its visible text are accepted.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"values":{"type":"array","items":{"type":"string"},"description":"Option values or visible labels to select"}},"required":["ref","values"]}},
- {"name":"browser_scroll","description":"Scroll the page. Provide ref to scroll that element into view, or x/y to scroll to coordinates, or down/up as a page count. Returns a snapshot when snapshot is true.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"down":{"type":"integer","description":"Pages to scroll down"},"up":{"type":"integer","description":"Pages to scroll up"},"snapshot":{"type":"boolean","default":False}}}},
- {"name":"browser_wait_for","description":"Wait until a condition holds: text appears on the page, an element matching a selector exists, the page URL matches, or the page finishes loading. Returns immediately with ok=true or raises on timeout.","inputSchema":{"type":"object","properties":{"type":{"type":"string","enum":["text","selector","url","load","gone"],"default":"text"},"value":{"type":"string","description":"Text, CSS selector or URL fragment depending on type"},"timeout":{"type":"number","description":"Timeout in milliseconds","default":10000}},"required":[]}},
- {"name":"browser_get_text","description":"Return readable text of the current page, or of one element by ref. Saves writing JavaScript just to read content.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"maxLength":{"type":"integer","default":20000}}}},
- {"name":"browser_tabs","description":"List, select, or close tabs.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","select","close"],"default":"list"},"index":{"type":"integer"}}}},
- {"name":"browser_back","description":"Go back in the current tab's history.","inputSchema":{"type":"object","properties":{"snapshot":{"type":"boolean","default":False}}}},
- {"name":"browser_forward","description":"Go forward in the current tab's history.","inputSchema":{"type":"object","properties":{"snapshot":{"type":"boolean","default":False}}}},
- {"name":"browser_reload","description":"Reload the current tab.","inputSchema":{"type":"object","properties":{"ignoreCache":{"type":"boolean","default":False},"snapshot":{"type":"boolean","default":False}}}},
- {"name":"browser_cookie","description":"Get, set, or clear cookies for the current page's URL through the Network domain.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["get","set","clear"],"default":"get"},"name":{"type":"string"},"value":{"type":"string"},"domain":{"type":"string"},"path":{"type":"string","default":"/"}},"required":["action"]}},
+ {"name":"browser_scroll","description":"Scroll the page. Provide ref to scroll that element into view, or x/y to scroll to coordinates, or down/up as a page count. Returns a snapshot when snapshot is true.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"ref":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"down":{"type":"integer","description":"Pages to scroll down"},"up":{"type":"integer","description":"Pages to scroll up"},"snapshot":{"type":"boolean","default":False}}}},
+ {"name":"browser_wait_for","description":"Wait until a condition holds: text appears on the page, an element matching a selector exists, the page URL matches, or the page finishes loading. Returns immediately with ok=true or raises on timeout.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"type":{"type":"string","enum":["text","selector","url","load","gone"],"default":"text"},"value":{"type":"string","description":"Text, CSS selector or URL fragment depending on type"},"timeout":{"type":"number","description":"Timeout in milliseconds","default":10000}},"required":[]}},
+ {"name":"browser_get_text","description":"Return readable text of the current page, or of one element by ref. Saves writing JavaScript just to read content.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"ref":{"type":"string"},"maxLength":{"type":"integer","default":20000}}}},
+ {"name":"browser_tabs","description":"List, select, or close tabs. list returns one line per tab as '<index>: <id> <title> <url>'; the id is what browser_snapshot accepts as tabId.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","select","close"],"default":"list"},"index":{"type":"integer"},"tabId":{"type":"string","description":"Tab id to select, as returned by list. Preferred over index because indexes shift."}}}},
+ {"name":"browser_back","description":"Go back in the current tab's history.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"snapshot":{"type":"boolean","default":False}}}},
+ {"name":"browser_forward","description":"Go forward in the current tab's history.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"snapshot":{"type":"boolean","default":False}}}},
+ {"name":"browser_reload","description":"Reload the current tab.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"ignoreCache":{"type":"boolean","default":False},"snapshot":{"type":"boolean","default":False}}}},
+ {"name":"browser_cookie","description":"Get, set, or clear cookies for the current page's URL through the Network domain.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"action":{"type":"string","enum":["get","set","clear"],"default":"get"},"name":{"type":"string"},"value":{"type":"string"},"domain":{"type":"string"},"path":{"type":"string","default":"/"}},"required":["action"]}},
  {"name":"browser_upload_file","description":"Attach local files to a file input by ref. Paths must be readable by the machine running Chrome.","inputSchema":{"type":"object","properties":{"ref":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"snapshot":{"type":"boolean","default":False}},"required":["ref","paths"]}},
- {"name":"browser_evaluate","description":"Evaluate JavaScript in the page.","inputSchema":{"type":"object","properties":{"function":{"type":"string"},"ref":{"type":"string"}},"required":["function"]}},
- {"name":"browser_take_screenshot","description":"Take a screenshot of the current page. Set fullPage to capture the whole scrollable page instead of the viewport.","inputSchema":{"type":"object","properties":{"fullPage":{"type":"boolean","default":False}}}},
+ {"name":"browser_evaluate","description":"Evaluate JavaScript in the page.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"function":{"type":"string"},"ref":{"type":"string"}},"required":["function"]}},
+ {"name":"browser_take_screenshot","description":"Take a screenshot of the current page. Set fullPage to capture the whole scrollable page instead of the viewport.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"fullPage":{"type":"boolean","default":False}}}},
  {"name":"browser_new_tab","description":"Open a page and switch the session to it. With newWindow false (default) the page opens as a tab in the current window; with newWindow true it opens in a new window. Falls back to window.open when the browser refuses Target.createTarget with newWindow:false.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"URL to open, defaults to about:blank"},"newWindow":{"type":"boolean","description":"Open in a new window (true) or a tab in the current window (false)","default":False},"background":{"type":"boolean","description":"Do not focus the new target","default":False},"width":{"type":"integer","description":"Window width when newWindow is true"},"height":{"type":"integer","description":"Window height when newWindow is true"}},"required":[]}},
- {"name":"browser_cdp","description":"Send a raw Chrome DevTools Protocol command to the currently selected page target. Use this when the other browser tools do not expose the CDP capability you need. The method is a CDP method such as Runtime.evaluate, Emulation.setDeviceMetricsOverride, Network.setExtraHTTPHeaders, DOM.getDocument, or Page.printToPDF. Params must be the native CDP parameter object. This tool only sends commands to the selected page target and does not start a browser.","inputSchema":{"type":"object","properties":{"method":{"type":"string","description":"Native CDP method, for example Runtime.evaluate"},"params":{"type":"object","description":"Native CDP method parameters"}},"required":["method"]}},
+ {"name":"browser_cdp","description":"Send a raw Chrome DevTools Protocol command to the currently selected page target. Use this when the other browser tools do not expose the CDP capability you need. The method is a CDP method such as Runtime.evaluate, Emulation.setDeviceMetricsOverride, Network.setExtraHTTPHeaders, DOM.getDocument, or Page.printToPDF. Params must be the native CDP parameter object. This tool only sends commands to the selected page target and does not start a browser.","inputSchema":{"type":"object","properties":{"tabId":{"type":"string","description":"Target id of the tab to act on, as returned by browser_tabs. Omit to use the currently selected tab."},"method":{"type":"string","description":"Native CDP method, for example Runtime.evaluate"},"params":{"type":"object","description":"Native CDP method parameters"}},"required":["method"]}},
 ]
 
 class BrowserSession:
@@ -290,6 +346,52 @@ class BrowserSession:
         self._frame_sessions: dict[str, dict[str, str]] = {}
         self._browser_conn: CDP | None = None
 
+    async def _resolve_tab(self, tab_id: str):
+        pages = [t for t in await cdp_tabs() if t.get("type") == "page"]
+        match = next((t for t in pages if t.get("id") == tab_id), None)
+        if match is None:
+            known = ", ".join(str(t.get("id")) for t in pages) or "none"
+            raise RuntimeError(
+                f"no page tab with id {tab_id!r}. Open tabs: {known}. "
+                f"Use browser_tabs with action list to get current ids."
+            )
+        return match
+
+    async def act_on_tab(self, tab_id: str, action):
+        """Run an action against a specific tab, then restore the selection.
+
+        Used by the page-level tools when the caller passes tabId. BrowserSession
+        is per MCP session, so swapping self.target here only affects this caller.
+        The previous target is restored even if the action raises, so a failing
+        call cannot silently retarget the session.
+
+        Note: this does not hold _ready_lock itself, because ready() takes it; the
+        swap is deliberately serialized by the caller (one tool call at a time).
+        """
+        await self._resolve_tab(tab_id)
+        previous_id = self.target.get("id") if self.target else None
+        if previous_id == tab_id:
+            return await action()
+        original = self.target
+        try:
+            self.target = await self._resolve_tab(tab_id)
+            if self.browser:
+                await self.browser.close()
+            self.browser = None
+            await self.ready()
+            return await action()
+        finally:
+            # Restore whatever the session was pointing at before this call.
+            self.target = original
+            if self.browser:
+                await self.browser.close()
+            self.browser = None
+            if original is not None:
+                try:
+                    await self.ready()
+                except Exception as e:
+                    log.warning("could not restore previous tab: %s", e)
+
     async def ready(self):
         async with self._ready_lock:
             log.info("Selecting CDP page target")
@@ -297,7 +399,9 @@ class BrowserSession:
             if not pages:
                 log.error("No page target found at CDP endpoint %s:%s", CDP_HOST, CDP_PORT)
                 raise RuntimeError("No page target found at the CDP endpoint")
-            selected = self.target if self.target in pages else pages[0]
+            # Match by id: dict identity is unreliable once /json/list fields change.
+            current_id = self.target.get("id") if self.target else None
+            selected = next((t for t in pages if t.get("id") == current_id), pages[0])
             if not self.browser or self.browser.ws_url != selected.get("webSocketDebuggerUrl"):
                 self.target = selected
                 log.info("Selected target title=%r url=%r type=%r ws=%s", selected.get("title"), selected.get("url"), selected.get("type"), selected.get("webSocketDebuggerUrl"))
@@ -508,12 +612,16 @@ class BrowserSession:
             log.debug("Target.getTargets failed: %s", e)
             return found
 
-        already = set(self._frame_urls.values())
+        # Dedupe by targetId, not by URL: two distinct iframes can share a URL
+        # (hcaptcha serves the same script twice), and keying on URL silently
+        # dropped the second one and everything inside it.
+        already = {info["targetId"] for info in self._frame_sessions.values() if info.get("targetId")}
         for info in infos:
             if info.get("type") != "iframe":
                 continue
             url = info.get("url") or ""
-            if not url or url in already:
+            target_id = info.get("targetId") or ""
+            if not url or not target_id or target_id in already:
                 continue
             if url not in srcs:
                 continue
@@ -521,7 +629,7 @@ class BrowserSession:
             alias = f"f{index}"
             try:
                 attached = await conn.call("Target.attachToTarget", {
-                    "targetId": info["targetId"], "flatten": True,
+                    "targetId": target_id, "flatten": True,
                 })
                 session_id = attached.get("sessionId")
                 if not session_id:
@@ -529,10 +637,10 @@ class BrowserSession:
                 # These sessions only need DOM/Runtime access, not page events.
                 await conn.call("Runtime.enable", {}, session_id=session_id)
                 self._frame_sessions[alias] = {
-                    "sessionId": session_id, "targetId": info["targetId"], "url": url,
+                    "sessionId": session_id, "targetId": target_id, "url": url,
                 }
                 self._frame_urls[alias] = url
-                already.add(url)
+                already.add(target_id)
                 found.append((alias, url))
             except Exception as e:
                 log.debug("attach failed for %s: %s", url, e)
@@ -563,6 +671,53 @@ class BrowserSession:
             raise RuntimeError(result["exceptionDetails"].get("text", "frame evaluation failed"))
         return result.get("result", {}).get("value")
 
+    async def snapshot_tab(self, tab_id: str):
+        """Read-only snapshot of a specific tab without changing the selection.
+
+        This opens a short-lived connection to that tab and returns its elements.
+        It deliberately does not touch the current session's frame state, so
+        polling a background tab cannot disturb refs belonging to the active one.
+        Cross-origin iframes are not expanded here: they need attached sessions on
+        a long-lived connection, which belongs to the selected tab only.
+        """
+        pages = [t for t in await cdp_tabs() if t.get("type") == "page"]
+        match = next((t for t in pages if t.get("id") == tab_id), None)
+        if match is None:
+            known = ", ".join(f"{t.get('id')}" for t in pages) or "none"
+            raise RuntimeError(
+                f"no page tab with id {tab_id!r}. Open tabs: {known}. "
+                f"Use browser_tabs with action list to get current ids."
+            )
+        ws_url = match.get("webSocketDebuggerUrl")
+        if not ws_url:
+            raise RuntimeError(f"tab {tab_id} has no debugger url (is it discarded?)")
+
+        if self.browser is not None and self.browser.ws_url == ws_url:
+            # The requested tab is already the selected one; reuse it.
+            return await self.snapshot()
+
+        conn = CDP(ws_url)
+        await conn.connect()
+        try:
+            try:
+                items = await conn.js(SNAPSHOT_JS) or []
+                url = await conn.js("location.href")
+            except Exception as e:
+                raise RuntimeError(
+                    f"could not read tab {tab_id}: {e}. The tab may be showing a "
+                    f"different document or be blocked by the debugger."
+                ) from e
+        finally:
+            await conn.close()
+
+        payload = {
+            "count": len(items),
+            "url": url,
+            "tabId": tab_id,
+            "elements": items,
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
     async def snapshot(self):
         items = await self.browser.js(SNAPSHOT_JS)
         items = items or []
@@ -586,7 +741,11 @@ class BrowserSession:
                 item["ref"] = f"{alias}{inner}" if inner.startswith("e") else inner
                 item["frame"] = alias
                 if url:
-                    item["frameUrl"] = url
+                    # Frame URLs can carry kilobytes of query parameters (Stripe
+                    # Elements puts its whole config in the fragment). Repeat them
+                    # per element is pure context waste; the alias -> url map at the
+                    # top level keeps one full copy.
+                    item["frameUrl"] = shorten_frame_url(url)
                 items.append(item)
 
         # Remember which document produced these refs.
@@ -604,7 +763,9 @@ class BrowserSession:
             "elements": items,
         }
         if self._frame_urls:
-            payload["frames"] = {alias: self._frame_urls[alias] for alias in sorted(self._frame_urls)}
+            payload["frames"] = unique_short_urls(
+                {a: self._frame_urls[a] for a in sorted(self._frame_urls)}, 90
+            )
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
     async def _document_marker(self):
@@ -912,7 +1073,47 @@ class BrowserSession:
         data = (await self.browser.call("Page.captureScreenshot", params))["data"]
         return {"type": "image", "data": data, "mimeType": "image/png"}
 
+    # Tools that operate on a tab's page state and therefore accept tabId.
+    # Refs are deliberately excluded: a ref belongs to one snapshot of one
+    # document, so letting a ref-based tool target a different tab would create
+    # "click element from tab A in tab B" ambiguity that the single ref ledger
+    # cannot detect.
+    TAB_SCOPED_TOOLS = frozenset({
+        "browser_navigate", "browser_press_key", "browser_scroll", "browser_wait_for",
+        "browser_get_text", "browser_back", "browser_forward", "browser_reload",
+        "browser_cookie", "browser_evaluate", "browser_take_screenshot", "browser_cdp",
+        "browser_snapshot",
+    })
+
     async def call_tool(self, name: str, args: dict):
+        tab_id = args.get("tabId")
+        tab_id = str(tab_id).strip() if tab_id else None
+        # Read-only inspection must not touch the selected tab, so it is handled
+        # before ready() (which selects and connects a target).
+        if name == "browser_snapshot" and tab_id:
+            return await self.snapshot_tab(tab_id)
+        if name == "browser_tabs" and (args.get("action") or "list") == "list":
+            ts = [t for t in await cdp_tabs() if t.get("type") == "page"]
+            header = f"current: {self.target.get('id') if self.target else None}"
+            lines = [
+                f"{i}: {t.get('id')} {t.get('title')} {t.get('url')}" for i, t in enumerate(ts)
+            ]
+            return header + "\n" + "\n".join(lines)
+        if tab_id and name in self.TAB_SCOPED_TOOLS:
+            # A ref is only meaningful for the document it was snapshotted from, so
+            # combining ref + tabId would be ambiguous. Reject it instead of
+            # silently preferring one.
+            if args.get("ref"):
+                raise RuntimeError(
+                    f"{name} accepts either tabId or ref, not both: a ref belongs to the "
+                    f"document it was snapshotted from, so it cannot be applied to a "
+                    f"different tab. Select the tab with browser_tabs, then call "
+                    f"browser_snapshot and use the refs it returns."
+                )
+            return await self.act_on_tab(tab_id, lambda: self._dispatch(name, args))
+        return await self._dispatch(name, args)
+
+    async def _dispatch(self, name: str, args: dict):
         b = await self.ready()
         if name == "browser_navigate":
             await b.call("Page.navigate", {"url": args["url"]})
@@ -921,6 +1122,8 @@ class BrowserSession:
             # the caller explicitly that any previously held refs are dead.
             return await self.snapshot()
         if name == "browser_snapshot":
+            # tabId was already handled by call_tool; reaching here means "use the
+            # currently selected tab".
             return await self.snapshot()
         if name == "browser_click":
             ref = args["ref"]
@@ -987,10 +1190,20 @@ class BrowserSession:
             ts = [t for t in await cdp_tabs() if t.get("type") == "page"]
             action = args.get("action", "list")
             if action == "select":
-                index = args.get("index")
-                if index is None or not 0 <= int(index) < len(ts):
-                    raise RuntimeError(f"tab index out of range: {index} (have {len(ts)} tabs)")
-                self.target = ts[int(index)]
+                # Selecting by id is stable; the index shifts when tabs open or
+                # close, so an id is preferred whenever the caller has one.
+                want_id = args.get("tabId")
+                if want_id:
+                    chosen = next((t for t in ts if t.get("id") == str(want_id).strip()), None)
+                    if chosen is None:
+                        known = ", ".join(str(t.get("id")) for t in ts) or "none"
+                        raise RuntimeError(f"no tab with id {want_id!r}. Open tabs: {known}")
+                else:
+                    index = args.get("index")
+                    if index is None or not 0 <= int(index) < len(ts):
+                        raise RuntimeError(f"tab index out of range: {index} (have {len(ts)} tabs)")
+                    chosen = ts[int(index)]
+                self.target = chosen
                 if self.browser:
                     await self.browser.close()
                 self.browser = None
@@ -1012,7 +1225,10 @@ class BrowserSession:
                     self.browser = None
                     self.target = None
                 ts = [t for t in await cdp_tabs() if t.get("type") == "page"]
-            return "\n".join(f"{i}: {t.get('title')} {t.get('url')}" for i, t in enumerate(ts))
+            return "\n".join(
+                f"{i}: {t.get('id')} {t.get('title')} {t.get('url')}"
+                for i, t in enumerate(ts)
+            )
         if name == "browser_evaluate":
             fn, arg = args["function"], (ref_expr(args["ref"]) if args.get("ref") else "undefined")
             expr = f"(async()=>{{let f=({fn});return typeof f==='function'?await f({arg}):f}})()"
