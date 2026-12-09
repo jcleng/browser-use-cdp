@@ -1,0 +1,11 @@
+.git
+.gitignore
+.github
+.venv
+.vscode
+__pycache__
+**/__pycache__
+*.py[cod]
+*.egg-info
+Dockerfile
+.dockerignore
