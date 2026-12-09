@@ -1,0 +1,59 @@
+# docker-compose.yml — browser-use-cdp MCP server (Streamable HTTP on :8765)
+#
+# 用法:
+#   1) 宿主机先把 Chrome 跑起来(带 CDP):
+#        google-chrome --remote-debugging-port=9222 \
+#          --user-data-dir=/tmp/cdp-profile
+#      (使用 host 网络时不需要 --remote-debugging-address=0.0.0.0,
+#       Chrome 默认绑 127.0.0.1 即可)
+#   2) docker compose up -d
+#   3) 验证: curl http://127.0.0.1:8765/health
+#      MCP 端点: http://127.0.0.1:8765/mcp
+#
+# 说明: 本服务不启动浏览器, 只通过 CDP 连接已有的 Chrome。
+#       若阿里云仓库为私有, 先 docker login registry.cn-hangzhou.aliyuncs.com
+#
+# 注意: network_mode: host 仅在 Linux 生效(macOS/Windows 的 Docker Desktop
+#       不支持), 且不能在 host 模式下使用 ports / extra_hosts。
+
+services:
+  browser-use-cdp:
+    image: registry.cn-hangzhou.aliyuncs.com/jcleng/gitbuild-browser-use-cdp:latest
+    # 想本地构建就注释掉 image, 打开下面两行(需在仓库根目录执行)
+    # build:
+    #   context: .
+    container_name: browser-use-cdp
+    restart: unless-stopped
+
+    # 共享宿主机网络命名空间: 容器内的 127.0.0.1 == 宿主机的 127.0.0.1
+    network_mode: host
+
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+      # host 网络下直接连宿主机回环地址, 不再需要 host.docker.internal
+      CDP_HOST: 127.0.0.1
+      CDP_PORT: "9222"
+      LOG_LEVEL: INFO
+
+    # host 模式下以非 root(uid 10001)运行, 只读根文件系统 + 无写入需求
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/health'%os.getenv('MCP_PORT','8765'),timeout=4).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
