@@ -6,6 +6,7 @@ This program never starts Chrome. Configure the existing browser with CDP_HOST/C
 from __future__ import annotations
 import asyncio, json, logging, os, platform, socket, sys, traceback, urllib.error, urllib.request, uuid
 from typing import Any
+from urllib.parse import urlsplit
 from aiohttp import ClientSession, WSMsgType, web
 
 logging.basicConfig(
@@ -91,6 +92,24 @@ async def json_url(path: str):
 async def cdp_version() -> str:
     return (await json_url("/json/version"))["webSocketDebuggerUrl"]
 
+def rebase_ws_url(ws_url: str) -> str:
+    """Rewrite the host/port of a CDP ws URL onto the configured CDP_HOST/CDP_PORT.
+
+    /json/version reports the URL the *browser itself* sees (often
+    ws://localhost:9222/... or ws://127.0.0.1:9222/...). When Chrome is reached
+    through a remote host, container, SSH tunnel or port-forward, that reported
+    host is unreachable or may point at a *different* local Chrome, and connecting
+    to the wrong browser is what produces "no browser is open".
+    """
+    parsed = urlsplit(ws_url)
+    host = CDP_HOST
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    rebuilt = parsed._replace(netloc=f"{host}:{CDP_PORT}").geturl()
+    if rebuilt != ws_url:
+        log.info("Rebased browser ws url %s -> %s (CDP_HOST/CDP_PORT override)", ws_url, rebuilt)
+    return rebuilt
+
 async def cdp_tabs():
     return await json_url("/json/list")
 
@@ -118,6 +137,7 @@ TOOLS = [
  {"name":"browser_tabs","description":"List or select tabs.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","select"]},"index":{"type":"integer"}}}},
  {"name":"browser_evaluate","description":"Evaluate JavaScript in the page.","inputSchema":{"type":"object","properties":{"function":{"type":"string"},"ref":{"type":"string"}},"required":["function"]}},
  {"name":"browser_take_screenshot","description":"Take a screenshot.","inputSchema":{"type":"object","properties":{}}},
+ {"name":"browser_new_tab","description":"Open a page and switch the session to it. With newWindow false (default) the page opens as a tab in the current window; with newWindow true it opens in a new window. Falls back to window.open when the browser refuses Target.createTarget with newWindow:false.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"URL to open, defaults to about:blank"},"newWindow":{"type":"boolean","description":"Open in a new window (true) or a tab in the current window (false)","default":False},"background":{"type":"boolean","description":"Do not focus the new target","default":False},"width":{"type":"integer","description":"Window width when newWindow is true"},"height":{"type":"integer","description":"Window height when newWindow is true"}},"required":[]}},
  {"name":"browser_cdp","description":"Send a raw Chrome DevTools Protocol command to the currently selected page target. Use this when the other browser tools do not expose the CDP capability you need. The method is a CDP method such as Runtime.evaluate, Emulation.setDeviceMetricsOverride, Network.setExtraHTTPHeaders, DOM.getDocument, or Page.printToPDF. Params must be the native CDP parameter object. This tool only sends commands to the selected page target and does not start a browser.","inputSchema":{"type":"object","properties":{"method":{"type":"string","description":"Native CDP method, for example Runtime.evaluate"},"params":{"type":"object","description":"Native CDP method parameters"}},"required":["method"]}},
 ]
 
@@ -141,6 +161,96 @@ class BrowserSession:
             await self.browser.call("Runtime.enable")
             await self.browser.call("Page.enable")
         return self.browser
+
+    async def browser_cdp(self):
+        """CDP connection to the browser-level (non-page) target."""
+        ws_url = rebase_ws_url(await cdp_version())
+        log.info("Connecting to browser target ws=%s", ws_url)
+        conn = CDP(ws_url)
+        await conn.connect()
+        return conn
+
+    async def new_target(self, args: dict):
+        # Always send explicit booleans rather than relying on CDP schema defaults.
+        params: dict[str, Any] = {
+            "url": args.get("url") or "about:blank",
+            "newWindow": bool(args.get("newWindow") or False),
+            "background": bool(args.get("background") or False),
+        }
+        for key in ("width", "height"):
+            if args.get(key) is not None:
+                params[key] = int(args[key])
+        log.info("Target.createTarget params=%s", params)
+
+        target_id = None
+        how = "Target.createTarget"
+        if params["newWindow"]:
+            target_id = await self._create_target(params)
+        else:
+            # newWindow:false asks Chrome to host the tab in an existing window, but
+            # on some Chrome builds (observed on 122) that call fails with
+            # "Failed to open new tab - no browser is open" even though a normal
+            # window is open. The HTTP /json/new endpoint is not a fix: it has no
+            # window affinity and spawns a *separate* window. window.open() from a
+            # page in the current window reliably lands the tab in that same window,
+            # so use it as the fallback and only then admit defeat.
+            try:
+                target_id = await self._create_target(params)
+            except RuntimeError as e:
+                log.warning("Target.createTarget(newWindow=false) failed (%s); "
+                            "falling back to window.open in the current window", e)
+                target_id = await self._create_target_via_window_open(params)
+                how = "window.open"
+
+        log.info("Created target %s via %s", target_id, how)
+        if self.browser:
+            await self.browser.close()
+        self.browser = None
+        self.target = None
+        pages = [t for t in await cdp_tabs() if t.get("type") == "page"]
+        selected = next((t for t in pages if t.get("id") == target_id), None)
+        if selected is not None:
+            self.target = selected
+        await self.ready()
+        active = self.target.get("id") if self.target else target_id
+        return f"Created target {target_id} (newWindow={params['newWindow']}, via {how}) url={params['url']}\nSelected target: {active}"
+
+    async def _create_target(self, params: dict) -> str:
+        conn = await self.browser_cdp()
+        try:
+            result = await conn.call("Target.createTarget", params)
+        finally:
+            await conn.close()
+        return result["targetId"]
+
+    async def _create_target_via_window_open(self, params: dict) -> str:
+        """Open a tab in the current window using window.open from the current page."""
+        page = await self.ready()
+        before = {t.get("id") for t in await cdp_tabs() if t.get("type") == "page"}
+        url = params["url"]
+        # userGesture is required: without it the popup is treated as script-initiated
+        # and silently blocked, which looks identical to "no window to open in".
+        result = await page.call("Runtime.evaluate", {
+            "expression": "(() => { const w = window.open(%s, '_blank'); return !!w; })()" % json.dumps(url),
+            "returnByValue": True,
+            "userGesture": True,
+            "awaitPromise": True,
+        })
+        log.info("window.open dispatched on page result=%s", result.get("result", {}).get("value"))
+        # The new target shows up in /json/list shortly after the popup is allowed.
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            pages = [t for t in await cdp_tabs() if t.get("type") == "page"]
+            fresh = [t for t in pages if t.get("id") not in before]
+            if fresh:
+                created = fresh[-1]
+                log.info("window.open created targetId=%s url=%s", created.get("id"), created.get("url"))
+                return created["id"]
+        raise RuntimeError(
+            "Target.createTarget reported 'no browser is open' and window.open did not "
+            "produce a new page target (a popup blocker or a non-tabbable window may be "
+            "blocking it); retry with newWindow: true"
+        )
 
     async def snapshot(self):
         return json.dumps(await self.browser.js(SNAPSHOT_JS), ensure_ascii=False, indent=2)
@@ -186,6 +296,8 @@ class BrowserSession:
         if name == "browser_take_screenshot":
             data = (await b.call("Page.captureScreenshot", {"format": "png"}))["data"]
             return {"type": "image", "data": data, "mimeType": "image/png"}
+        if name == "browser_new_tab":
+            return await self.new_target(args)
         if name == "browser_cdp":
             method = args.get("method")
             params = args.get("params") or {}
