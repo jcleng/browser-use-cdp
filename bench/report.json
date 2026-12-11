@@ -1,0 +1,1413 @@
+{
+  "generated_at": "2026-12-11T13:40:08+00:00",
+  "target": {
+    "name": "browser-use-cdp",
+    "title": "Browser Use CDP",
+    "version": "0.1.0"
+  },
+  "protocol": "2024-11-05",
+  "fixture_origin": "http://127.0.0.1:34827",
+  "counts": {
+    "pass": 90,
+    "contract": 3,
+    "fail": 0,
+    "xfail": 0,
+    "unsupported": 10,
+    "skip": 0
+  },
+  "total": 103,
+  "failed_cases": [],
+  "cases": [
+    {
+      "name": "initialize",
+      "category": "lifecycle",
+      "tool": null,
+      "status": "pass",
+      "description": "handshake returns serverInfo and a protocol version",
+      "detail": "serverInfo={'name': 'browser-use-cdp', 'title': 'Browser Use CDP', 'version': '0.1.0'} protocol=2024-11-05",
+      "elapsed_ms": 0.2
+    },
+    {
+      "name": "tools-list",
+      "category": "lifecycle",
+      "tool": null,
+      "status": "pass",
+      "description": "every tool advertises a name, description and object schema",
+      "detail": "20 tools: browser_navigate, browser_snapshot, browser_click, browser_type, browser_press_key, browser_hover, browser_select_option, browser_scroll, browser_wait_for, browser_get_text, browser_tabs, browser_back, browser_forward, browser_reload, browser_cookie, browser_upload_file, browser_evaluate, browser_take_screenshot, browser_new_tab, browser_cdp",
+      "elapsed_ms": 2.7
+    },
+    {
+      "name": "health",
+      "category": "lifecycle",
+      "tool": null,
+      "status": "pass",
+      "description": "GET /health reports the configured CDP endpoint",
+      "detail": "/health {\"ok\": true, \"cdp\": \"127.0.0.1:9333\"}",
+      "elapsed_ms": 1.7
+    },
+    {
+      "name": "ping",
+      "category": "lifecycle",
+      "tool": null,
+      "status": "pass",
+      "description": "a JSON-RPC notification is accepted",
+      "detail": "JSON-RPC notification accepted",
+      "elapsed_ms": 1.8
+    },
+    {
+      "name": "navigate",
+      "category": "navigation",
+      "tool": "browser_navigate",
+      "status": "pass",
+      "description": "browser_navigate loads a URL and returns a fresh snapshot",
+      "detail": "url=http://127.0.0.1:34827/dyn.html elements=7",
+      "elapsed_ms": 46.7
+    },
+    {
+      "name": "navigate-invalid-url",
+      "category": "navigation",
+      "tool": "browser_navigate",
+      "status": "pass",
+      "description": "browser_navigate rejects a malformed URL with an error",
+      "detail": "tools/call failed (-32000): Cannot navigate to invalid URL: 'not a url'",
+      "elapsed_ms": 5.8
+    },
+    {
+      "name": "back-forward",
+      "category": "navigation",
+      "tool": "browser_back",
+      "status": "pass",
+      "description": "browser_back and browser_forward walk the history",
+      "detail": "back x2 then forward landed on the dynamic page",
+      "elapsed_ms": 372.8
+    },
+    {
+      "name": "forward-snapshot",
+      "category": "navigation",
+      "tool": "browser_forward",
+      "status": "pass",
+      "description": "browser_forward returns a snapshot when asked",
+      "detail": "browser_forward restored http://127.0.0.1:34827/dyn.html with a snapshot",
+      "elapsed_ms": 140.3
+    },
+    {
+      "name": "back-at-start",
+      "category": "navigation",
+      "tool": "browser_back",
+      "status": "pass",
+      "description": "browser_back refuses with a clear error at the first entry",
+      "detail": "tools/call failed (-32000): no history entry in that direction",
+      "elapsed_ms": 56.2
+    },
+    {
+      "name": "reload",
+      "category": "navigation",
+      "tool": "browser_reload",
+      "status": "pass",
+      "description": "browser_reload reloads the document and invalidates refs",
+      "detail": "reload dropped an in-page flag and returned a stale-refs notice",
+      "elapsed_ms": 114.7
+    },
+    {
+      "name": "reload-ignore-cache",
+      "category": "navigation",
+      "tool": "browser_reload",
+      "status": "pass",
+      "description": "browser_reload honors ignoreCache and snapshot",
+      "detail": "ignoreCache reload returned 7 elements",
+      "elapsed_ms": 89.9
+    },
+    {
+      "name": "snapshot",
+      "category": "inspection",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "browser_snapshot lists actionable elements with refs",
+      "detail": "34 elements covering 9 roles",
+      "elapsed_ms": 48.1
+    },
+    {
+      "name": "snapshot-repeat",
+      "category": "inspection",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "a second snapshot without navigation stays consistent",
+      "detail": "34 then 34 elements",
+      "elapsed_ms": 57.2
+    },
+    {
+      "name": "get-text-page",
+      "category": "inspection",
+      "tool": "browser_get_text",
+      "status": "pass",
+      "description": "browser_get_text returns readable page text",
+      "detail": "673 chars of page text",
+      "elapsed_ms": 51.4
+    },
+    {
+      "name": "get-text-ref",
+      "category": "inspection",
+      "tool": "browser_get_text",
+      "status": "pass",
+      "description": "browser_get_text scopes output to one element",
+      "detail": "ref e34 -> 'Submit form'",
+      "elapsed_ms": 56.7
+    },
+    {
+      "name": "get-text-max-length",
+      "category": "inspection",
+      "tool": "browser_get_text",
+      "status": "pass",
+      "description": "browser_get_text truncates at maxLength",
+      "detail": "maxLength=40: 'cdp bench static page'",
+      "elapsed_ms": 54.7
+    },
+    {
+      "name": "get-text-stale-ref",
+      "category": "inspection",
+      "tool": "browser_get_text",
+      "status": "pass",
+      "description": "browser_get_text explains a ref invalidated by navigation",
+      "detail": "tools/call failed (-32000): ref e34 is stale: the latest snapshot replaced the document that was at 'http://127.0.0.1:34827/static.html', and refs are renumbered on every snapshot.",
+      "elapsed_ms": 96.9
+    },
+    {
+      "name": "click",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "browser_click fires a real mouse click on a button",
+      "detail": "clicked e3 and the page handler ran",
+      "elapsed_ms": 65.6
+    },
+    {
+      "name": "click-double",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "browser_click with clickCount=2 fires dblclick",
+      "detail": "clickCount=2 produced a dblclick",
+      "elapsed_ms": 65.5
+    },
+    {
+      "name": "click-right",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "browser_click with button=right dispatches a right click",
+      "detail": "right click fired contextmenu on the target",
+      "elapsed_ms": 91.9
+    },
+    {
+      "name": "click-hidden",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "browser_click reaches a display:none control via DOM fallback",
+      "detail": "e32 hidden=true -> clicked e32 (real mouse, left, clickCount=1)",
+      "elapsed_ms": 57.4
+    },
+    {
+      "name": "click-stale-ref",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "contract",
+      "description": "browser_click explains a ref invalidated by navigation",
+      "detail": "expected a refusal mentioning ('stale',), but the call returned: 'clicked e3 (real mouse, left, clickCount=1)'",
+      "elapsed_ms": 113.5
+    },
+    {
+      "name": "click-unknown-ref",
+      "category": "pointer",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "browser_click reports an unknown ref",
+      "detail": "tools/call failed (-32000): ref e9999 is stale: the latest snapshot replaced the document that was at 'http://127.0.0.1:34827/dyn.html', and refs are renumbered on every ",
+      "elapsed_ms": 59.2
+    },
+    {
+      "name": "hover",
+      "category": "pointer",
+      "tool": "browser_hover",
+      "status": "pass",
+      "description": "browser_hover moves the real mouse and triggers :hover",
+      "detail": "hover target matched :hover after the real mouse move",
+      "elapsed_ms": 209.0
+    },
+    {
+      "name": "hover-tooltip",
+      "category": "pointer",
+      "tool": "browser_hover",
+      "status": "pass",
+      "description": "browser_hover reveals a hover-only tooltip",
+      "detail": "hover-only tooltip became visible",
+      "elapsed_ms": 216.1
+    },
+    {
+      "name": "type",
+      "category": "input",
+      "tool": "browser_type",
+      "status": "pass",
+      "description": "browser_type replaces and types text into an input",
+      "detail": "typed value landed in the input",
+      "elapsed_ms": 60.8
+    },
+    {
+      "name": "type-replaces",
+      "category": "input",
+      "tool": "browser_type",
+      "status": "pass",
+      "description": "browser_type clears the previous value first",
+      "detail": "type replaced the previous value instead of appending",
+      "elapsed_ms": 64.1
+    },
+    {
+      "name": "type-textarea",
+      "category": "input",
+      "tool": "browser_type",
+      "status": "pass",
+      "description": "browser_type handles multiline textareas",
+      "detail": "multiline text reached the textarea",
+      "elapsed_ms": 67.0
+    },
+    {
+      "name": "type-submit",
+      "category": "input",
+      "tool": "browser_type",
+      "status": "pass",
+      "description": "browser_type with submit presses Enter",
+      "detail": "submit:true typed and pressed Enter, submitting the form",
+      "elapsed_ms": 68.2
+    },
+    {
+      "name": "type-stale-ref",
+      "category": "input",
+      "tool": "browser_type",
+      "status": "contract",
+      "description": "browser_type explains a ref invalidated by navigation",
+      "detail": "expected a refusal mentioning ('stale',), but the call returned: 'typed into e6'",
+      "elapsed_ms": 98.9
+    },
+    {
+      "name": "press-key",
+      "category": "input",
+      "tool": "browser_press_key",
+      "status": "pass",
+      "description": "browser_press_key dispatches a real key event",
+      "detail": "keydown listener observed Tab",
+      "elapsed_ms": 68.9
+    },
+    {
+      "name": "press-enter-submits",
+      "category": "input",
+      "tool": "browser_press_key",
+      "status": "pass",
+      "description": "Enter from browser_press_key submits a focused form",
+      "detail": "focused field submitted its form on Enter",
+      "elapsed_ms": 89.4
+    },
+    {
+      "name": "select-by-value",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option selects by option value",
+      "detail": "value-based selection applied",
+      "elapsed_ms": 67.2
+    },
+    {
+      "name": "select-by-label",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option selects by visible label",
+      "detail": "label-based selection applied",
+      "elapsed_ms": 56.4
+    },
+    {
+      "name": "select-fires-change",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option dispatches input and change events",
+      "detail": "change event fired for framework listeners",
+      "elapsed_ms": 62.1
+    },
+    {
+      "name": "select-multi",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option accepts several values",
+      "detail": "multi-select accepted the request",
+      "elapsed_ms": 66.9
+    },
+    {
+      "name": "select-unmatched",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option reports values that match no option",
+      "detail": "tools/call failed (-32000): Uncaught: Error: no option matched: [\"does-not-exist\"]",
+      "elapsed_ms": 55.6
+    },
+    {
+      "name": "select-wrong-tag",
+      "category": "select",
+      "tool": "browser_select_option",
+      "status": "pass",
+      "description": "browser_select_option refuses a non-select element",
+      "detail": "tools/call failed (-32000): Uncaught: Error: not a select: INPUT",
+      "elapsed_ms": 55.2
+    },
+    {
+      "name": "click-checkbox",
+      "category": "select",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "a checkbox toggles through browser_click",
+      "detail": "plain checkbox toggled by a real click",
+      "elapsed_ms": 71.0
+    },
+    {
+      "name": "click-checkbox-label",
+      "category": "select",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "a label-associated checkbox toggles through browser_click",
+      "detail": "label-associated checkbox toggled",
+      "elapsed_ms": 67.4
+    },
+    {
+      "name": "click-styled-checkbox",
+      "category": "select",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "a styled role=checkbox is reachable and toggles",
+      "detail": "styled role=checkbox toggled",
+      "elapsed_ms": 83.5
+    },
+    {
+      "name": "click-switch",
+      "category": "select",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "a styled role=switch is reachable and toggles",
+      "detail": "role=switch toggled",
+      "elapsed_ms": 102.1
+    },
+    {
+      "name": "scroll-down",
+      "category": "scroll",
+      "tool": "browser_scroll",
+      "status": "pass",
+      "description": "browser_scroll with down scrolls by pages",
+      "detail": "down:3 scrolled the document",
+      "elapsed_ms": 220.0
+    },
+    {
+      "name": "scroll-up",
+      "category": "scroll",
+      "tool": "browser_scroll",
+      "status": "pass",
+      "description": "browser_scroll with up scrolls back",
+      "detail": "up:1 moved the viewport back",
+      "elapsed_ms": 231.1
+    },
+    {
+      "name": "scroll-xy",
+      "category": "scroll",
+      "tool": "browser_scroll",
+      "status": "pass",
+      "description": "browser_scroll with y scrolls to a coordinate",
+      "detail": "absolute y coordinates applied",
+      "elapsed_ms": 380.7
+    },
+    {
+      "name": "scroll-ref",
+      "category": "scroll",
+      "tool": "browser_scroll",
+      "status": "pass",
+      "description": "browser_scroll with ref scrolls an element into view",
+      "detail": "ref e33 was scrolled into view",
+      "elapsed_ms": 219.5
+    },
+    {
+      "name": "scroll-snapshot",
+      "category": "scroll",
+      "tool": "browser_scroll",
+      "status": "pass",
+      "description": "browser_scroll returns a snapshot when asked",
+      "detail": "snapshot:true returned 34 elements",
+      "elapsed_ms": 220.5
+    },
+    {
+      "name": "scroll-inner-container",
+      "category": "scroll",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "a nested scroll container scrolls only via browser_cdp",
+      "detail": "inner container scrolled to 400 via browser_cdp",
+      "elapsed_ms": 55.8
+    },
+    {
+      "name": "wait-text",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for waits for text to appear",
+      "detail": "text appeared and was awaited",
+      "elapsed_ms": 517.4
+    },
+    {
+      "name": "wait-selector",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for waits for a selector",
+      "detail": "selector appeared and was awaited",
+      "elapsed_ms": 529.6
+    },
+    {
+      "name": "wait-gone",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for waits for an element to disappear",
+      "detail": "element removal was awaited",
+      "elapsed_ms": 529.5
+    },
+    {
+      "name": "wait-url",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for waits for a URL fragment",
+      "detail": "URL change was awaited",
+      "elapsed_ms": 37.9
+    },
+    {
+      "name": "wait-load",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for waits for the load state",
+      "detail": "load condition satisfied immediately",
+      "elapsed_ms": 23.5
+    },
+    {
+      "name": "wait-timeout",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for times out with a clear error",
+      "detail": "tools/call failed (-32000): wait_for timed out after 300ms: text never-appears",
+      "elapsed_ms": 328.5
+    },
+    {
+      "name": "wait-missing-value",
+      "category": "wait",
+      "tool": "browser_wait_for",
+      "status": "pass",
+      "description": "browser_wait_for requires a value for value-based types",
+      "detail": "tools/call failed (-32000): wait_for type=text requires a value",
+      "elapsed_ms": 62.9
+    },
+    {
+      "name": "frame-same-origin",
+      "category": "frames",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "same-origin iframe elements are part of the snapshot",
+      "detail": "same-origin iframe elements appeared in the snapshot",
+      "elapsed_ms": 172.0
+    },
+    {
+      "name": "frame-same-origin-click",
+      "category": "frames",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "elements inside a same-origin iframe can be clicked",
+      "detail": "same-origin iframe button was clicked",
+      "elapsed_ms": 193.9
+    },
+    {
+      "name": "frame-cross-origin-listed",
+      "category": "frames",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "cross-origin iframe elements are listed with frame aliases",
+      "detail": "frames={\"f1\": \"http://localhost:34827/frame-cross.html\"}, framed elements=2",
+      "elapsed_ms": 175.7
+    },
+    {
+      "name": "frame-cross-origin-click",
+      "category": "frames",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "elements inside a cross-origin iframe can be clicked by prefixed ref",
+      "detail": "clicked f1e1; the parent received the frame's click message",
+      "elapsed_ms": 192.2
+    },
+    {
+      "name": "frame-cross-origin-type",
+      "category": "frames",
+      "tool": "browser_type",
+      "status": "pass",
+      "description": "elements inside a cross-origin iframe can be typed into",
+      "detail": "typed into f1e2 and read the value back",
+      "elapsed_ms": 207.1
+    },
+    {
+      "name": "frame-cross-origin-stale",
+      "category": "frames",
+      "tool": "browser_click",
+      "status": "pass",
+      "description": "a frame ref invalidated by navigation is explained",
+      "detail": "tools/call failed (-32000): frame f1 is no longer available (it was removed or the page changed). Call browser_snapshot and use the new refs.",
+      "elapsed_ms": 250.8
+    },
+    {
+      "name": "evaluate-value",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate returns a scalar expression",
+      "detail": "1 + 2 -> 3",
+      "elapsed_ms": 60.6
+    },
+    {
+      "name": "evaluate-async",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate awaits a returned promise",
+      "detail": "awaitPromise handled the returned promise",
+      "elapsed_ms": 58.0
+    },
+    {
+      "name": "evaluate-dom",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate reads the live DOM",
+      "detail": "document.title -> 'bench static'",
+      "elapsed_ms": 59.9
+    },
+    {
+      "name": "evaluate-ref",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate receives the ref'd element",
+      "detail": "function received element e34",
+      "elapsed_ms": 70.4
+    },
+    {
+      "name": "evaluate-throws",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate surfaces a page exception",
+      "detail": "tools/call failed (-32000): Uncaught (in promise) Error: bench-throw: Error: bench-throw",
+      "elapsed_ms": 6.1
+    },
+    {
+      "name": "evaluate-object",
+      "category": "eval",
+      "tool": "browser_evaluate",
+      "status": "pass",
+      "description": "browser_evaluate round-trips structured data",
+      "detail": "objects are returned as JSON",
+      "elapsed_ms": 5.2
+    },
+    {
+      "name": "screenshot",
+      "category": "capture",
+      "tool": "browser_take_screenshot",
+      "status": "pass",
+      "description": "browser_take_screenshot returns a PNG of the viewport",
+      "detail": "viewport PNG 780x437, 61504 base64 chars",
+      "elapsed_ms": 107.3
+    },
+    {
+      "name": "screenshot-full-page",
+      "category": "capture",
+      "tool": "browser_take_screenshot",
+      "status": "pass",
+      "description": "browser_take_screenshot fullPage captures the whole document",
+      "detail": "full page 765x3780 vs viewport 780x437",
+      "elapsed_ms": 235.6
+    },
+    {
+      "name": "screenshot-tab-id",
+      "category": "capture",
+      "tool": "browser_take_screenshot",
+      "status": "pass",
+      "description": "browser_take_screenshot accepts tabId",
+      "detail": "captured tab 5F2CF6A82EB48F70BE5983C278D097ED without switching",
+      "elapsed_ms": 119.5
+    },
+    {
+      "name": "cookie-set-get",
+      "category": "cookies",
+      "tool": "browser_cookie",
+      "status": "pass",
+      "description": "browser_cookie sets then reads a cookie for the page",
+      "detail": "set and read back bench_cookie",
+      "elapsed_ms": 61.0
+    },
+    {
+      "name": "cookie-domain",
+      "category": "cookies",
+      "tool": "browser_cookie",
+      "status": "pass",
+      "description": "browser_cookie sets a domain-scoped cookie",
+      "detail": "domain-scoped cookie set and read",
+      "elapsed_ms": 58.4
+    },
+    {
+      "name": "cookie-clear",
+      "category": "cookies",
+      "tool": "browser_cookie",
+      "status": "pass",
+      "description": "browser_cookie clear removes cookies",
+      "detail": "cleared cookies are gone from the listing",
+      "elapsed_ms": 71.2
+    },
+    {
+      "name": "cookie-set-missing-name",
+      "category": "cookies",
+      "tool": "browser_cookie",
+      "status": "pass",
+      "description": "browser_cookie rejects a set without a name",
+      "detail": "tools/call failed (-32000): browser_cookie set requires name",
+      "elapsed_ms": 54.0
+    },
+    {
+      "name": "upload-single",
+      "category": "upload",
+      "tool": "browser_upload_file",
+      "status": "pass",
+      "description": "browser_upload_file attaches a file to an input",
+      "detail": "attached upload.txt to e27",
+      "elapsed_ms": 71.1
+    },
+    {
+      "name": "upload-filename",
+      "category": "upload",
+      "tool": "browser_upload_file",
+      "status": "pass",
+      "description": "the attached file keeps its name",
+      "detail": "input reports upload.txt",
+      "elapsed_ms": 73.1
+    },
+    {
+      "name": "upload-multiple",
+      "category": "upload",
+      "tool": "browser_upload_file",
+      "status": "pass",
+      "description": "browser_upload_file attaches several files",
+      "detail": "two files attached at once",
+      "elapsed_ms": 68.5
+    },
+    {
+      "name": "upload-unknown-ref",
+      "category": "upload",
+      "tool": "browser_upload_file",
+      "status": "pass",
+      "description": "browser_upload_file reports an unknown ref",
+      "detail": "tools/call failed (-32000): file input e9999 was not found in the top document or a same-origin frame. browser_upload_file cannot target file inputs inside a cross-origin iframe.",
+      "elapsed_ms": 75.0
+    },
+    {
+      "name": "upload-missing-file",
+      "category": "upload",
+      "tool": "browser_upload_file",
+      "status": "contract",
+      "description": "browser_upload_file reports a missing local file",
+      "detail": "expected a refusal mentioning ('nonexistent',), but the call returned: 'attached 1 file(s) to e27'",
+      "elapsed_ms": 57.1
+    },
+    {
+      "name": "cdp-evaluate",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "browser_cdp runs a raw Runtime.evaluate",
+      "detail": "Runtime.evaluate via browser_cdp returned 42",
+      "elapsed_ms": 54.6
+    },
+    {
+      "name": "cdp-frame-tree",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "browser_cdp returns a structured CDP result",
+      "detail": "Page.getFrameTree returned a frame tree",
+      "elapsed_ms": 5.1
+    },
+    {
+      "name": "cdp-device-metrics",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "browser_cdp drives an Emulation domain method",
+      "detail": "480x640 viewport override took effect and was cleared",
+      "elapsed_ms": 67.6
+    },
+    {
+      "name": "cdp-no-domain",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "browser_cdp rejects a method name without a domain",
+      "detail": "tools/call failed (-32000): browser_cdp method must be a non-empty CDP method such as Runtime.evaluate",
+      "elapsed_ms": 5.6
+    },
+    {
+      "name": "cdp-unknown-domain",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "browser_cdp surfaces a CDP error for an unknown domain",
+      "detail": "tools/call failed (-32000): 'Bogus.method' wasn't found",
+      "elapsed_ms": 6.3
+    },
+    {
+      "name": "cdp-pdf",
+      "category": "raw-cdp",
+      "tool": "browser_cdp",
+      "status": "pass",
+      "description": "Page.printToPDF is reachable through browser_cdp",
+      "detail": "Page.printToPDF returned 59984 base64 chars of PDF",
+      "elapsed_ms": 111.3
+    },
+    {
+      "name": "tabs-list",
+      "category": "tabs",
+      "tool": "browser_tabs",
+      "status": "pass",
+      "description": "browser_tabs lists page targets with the current one marked",
+      "detail": "current: 5F2CF6A82EB48F70BE5983C278D097ED",
+      "elapsed_ms": 46.4
+    },
+    {
+      "name": "new-tab",
+      "category": "tabs",
+      "tool": "browser_new_tab",
+      "status": "pass",
+      "description": "browser_new_tab opens a tab and selects it",
+      "detail": "Created target 1D26B045172F43C8C8646395C5672D20 (newWindow=False, via Target.createTarget) url=http://127.0.0.1:34827/dyn.html?opened=1; tab 1D26B045172F43C8C8646395C5672D20",
+      "elapsed_ms": 74.1
+    },
+    {
+      "name": "tab-select",
+      "category": "tabs",
+      "tool": "browser_tabs",
+      "status": "pass",
+      "description": "browser_tabs action=select switches the current tab",
+      "detail": "selected 1D26B045172F43C8C8646395C5672D20 and landed on the static page",
+      "elapsed_ms": 125.5
+    },
+    {
+      "name": "tab-select-missing",
+      "category": "tabs",
+      "tool": "browser_tabs",
+      "status": "pass",
+      "description": "browser_tabs rejects an unknown tab id",
+      "detail": "tools/call failed (-32000): no tab with id 'not-a-tab'. Open tabs: 349663DA1A2EEB3406FFE8E4BB275467, 1D26B045172F43C8C8646395C5672D20, 5F2CF6A82EB48F70BE5983C278D097ED, 3515FCFDBCC",
+      "elapsed_ms": 6.6
+    },
+    {
+      "name": "snapshot-tab-id",
+      "category": "tabs",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "browser_snapshot with tabId reads a tab without selecting it",
+      "detail": "read 7A331DA870F5C706F228CB14DD2ABCAF (http://127.0.0.1:34827/dyn.html?snapshot-probe=1) without switching; still on 1D26B045172F43C8C8646395C5672D20",
+      "elapsed_ms": 179.0
+    },
+    {
+      "name": "snapshot-missing-tab",
+      "category": "tabs",
+      "tool": "browser_snapshot",
+      "status": "pass",
+      "description": "browser_snapshot explains an unknown tabId",
+      "detail": "tools/call failed (-32000): no page tab with id 'missing-tab-id'. Open tabs: 349663DA1A2EEB3406FFE8E4BB275467, 1D26B045172F43C8C8646395C5672D20, 5F2CF6A82EB48F70BE5983C278D097ED, 3",
+      "elapsed_ms": 6.9
+    },
+    {
+      "name": "tab-plus-ref",
+      "category": "tabs",
+      "tool": "browser_get_text",
+      "status": "pass",
+      "description": "passing both tabId and ref is refused as ambiguous",
+      "detail": "tools/call failed (-32000): browser_get_text accepts either tabId or ref, not both: a ref belongs to the document it was snapshotted from, so it cannot be applied to a different ta",
+      "elapsed_ms": 50.1
+    },
+    {
+      "name": "tab-close",
+      "category": "tabs",
+      "tool": "browser_tabs",
+      "status": "pass",
+      "description": "browser_tabs action=close removes a tab",
+      "detail": "closed tab 1D26B045172F43C8C8646395C5672D20",
+      "elapsed_ms": 28.1
+    }
+  ],
+  "tools": [
+    {
+      "name": "browser_back",
+      "pass": 2,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "back-forward",
+        "back-at-start"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_cdp",
+      "pass": 7,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "scroll-inner-container",
+        "cdp-evaluate",
+        "cdp-frame-tree",
+        "cdp-device-metrics",
+        "cdp-no-domain",
+        "cdp-unknown-domain",
+        "cdp-pdf"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_click",
+      "pass": 12,
+      "contract": 1,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "click",
+        "click-double",
+        "click-right",
+        "click-hidden",
+        "click-stale-ref",
+        "click-unknown-ref",
+        "click-checkbox",
+        "click-checkbox-label",
+        "click-styled-checkbox",
+        "click-switch",
+        "frame-same-origin-click",
+        "frame-cross-origin-click",
+        "frame-cross-origin-stale"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_cookie",
+      "pass": 4,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "cookie-set-get",
+        "cookie-domain",
+        "cookie-clear",
+        "cookie-set-missing-name"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_evaluate",
+      "pass": 6,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "evaluate-value",
+        "evaluate-async",
+        "evaluate-dom",
+        "evaluate-ref",
+        "evaluate-throws",
+        "evaluate-object"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_forward",
+      "pass": 1,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "forward-snapshot"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_get_text",
+      "pass": 5,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "get-text-page",
+        "get-text-ref",
+        "get-text-max-length",
+        "get-text-stale-ref",
+        "tab-plus-ref"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_hover",
+      "pass": 2,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "hover",
+        "hover-tooltip"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_navigate",
+      "pass": 2,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "navigate",
+        "navigate-invalid-url"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_new_tab",
+      "pass": 1,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "new-tab"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_press_key",
+      "pass": 2,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "press-key",
+        "press-enter-submits"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_reload",
+      "pass": 2,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "reload",
+        "reload-ignore-cache"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_scroll",
+      "pass": 5,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "scroll-down",
+        "scroll-up",
+        "scroll-xy",
+        "scroll-ref",
+        "scroll-snapshot"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_select_option",
+      "pass": 6,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "select-by-value",
+        "select-by-label",
+        "select-fires-change",
+        "select-multi",
+        "select-unmatched",
+        "select-wrong-tag"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_snapshot",
+      "pass": 6,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "snapshot",
+        "snapshot-repeat",
+        "frame-same-origin",
+        "frame-cross-origin-listed",
+        "snapshot-tab-id",
+        "snapshot-missing-tab"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_tabs",
+      "pass": 4,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "tabs-list",
+        "tab-select",
+        "tab-select-missing",
+        "tab-close"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_take_screenshot",
+      "pass": 3,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "screenshot",
+        "screenshot-full-page",
+        "screenshot-tab-id"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_type",
+      "pass": 5,
+      "contract": 1,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "type",
+        "type-replaces",
+        "type-textarea",
+        "type-submit",
+        "type-stale-ref",
+        "frame-cross-origin-type"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_upload_file",
+      "pass": 4,
+      "contract": 1,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "upload-single",
+        "upload-filename",
+        "upload-multiple",
+        "upload-unknown-ref",
+        "upload-missing-file"
+      ],
+      "status": "pass"
+    },
+    {
+      "name": "browser_wait_for",
+      "pass": 7,
+      "contract": 0,
+      "fail": 0,
+      "xfail": 0,
+      "case_names": [
+        "wait-text",
+        "wait-selector",
+        "wait-gone",
+        "wait-url",
+        "wait-load",
+        "wait-timeout",
+        "wait-missing-value"
+      ],
+      "status": "pass"
+    }
+  ],
+  "latency": [
+    {
+      "tool": "browser_wait_for",
+      "n": 7,
+      "mean_ms": 289.9,
+      "p95_ms": 529.6,
+      "max_ms": 529.6
+    },
+    {
+      "tool": "browser_scroll",
+      "n": 5,
+      "mean_ms": 254.4,
+      "p95_ms": 380.7,
+      "max_ms": 380.7
+    },
+    {
+      "tool": "browser_back",
+      "n": 2,
+      "mean_ms": 214.5,
+      "p95_ms": 372.8,
+      "max_ms": 372.8
+    },
+    {
+      "tool": "browser_hover",
+      "n": 2,
+      "mean_ms": 212.5,
+      "p95_ms": 216.1,
+      "max_ms": 216.1
+    },
+    {
+      "tool": "browser_take_screenshot",
+      "n": 3,
+      "mean_ms": 154.1,
+      "p95_ms": 235.6,
+      "max_ms": 235.6
+    },
+    {
+      "tool": "browser_forward",
+      "n": 1,
+      "mean_ms": 140.3,
+      "p95_ms": 140.3,
+      "max_ms": 140.3
+    },
+    {
+      "tool": "browser_click",
+      "n": 13,
+      "mean_ms": 108.8,
+      "p95_ms": 250.8,
+      "max_ms": 250.8
+    },
+    {
+      "tool": "browser_snapshot",
+      "n": 6,
+      "mean_ms": 106.5,
+      "p95_ms": 179.0,
+      "max_ms": 179.0
+    },
+    {
+      "tool": "browser_reload",
+      "n": 2,
+      "mean_ms": 102.3,
+      "p95_ms": 114.7,
+      "max_ms": 114.7
+    },
+    {
+      "tool": "browser_type",
+      "n": 6,
+      "mean_ms": 94.4,
+      "p95_ms": 207.1,
+      "max_ms": 207.1
+    },
+    {
+      "tool": "browser_press_key",
+      "n": 2,
+      "mean_ms": 79.1,
+      "p95_ms": 89.4,
+      "max_ms": 89.4
+    },
+    {
+      "tool": "browser_new_tab",
+      "n": 1,
+      "mean_ms": 74.1,
+      "p95_ms": 74.1,
+      "max_ms": 74.1
+    },
+    {
+      "tool": "browser_upload_file",
+      "n": 5,
+      "mean_ms": 69.0,
+      "p95_ms": 75.0,
+      "max_ms": 75.0
+    },
+    {
+      "tool": "browser_get_text",
+      "n": 5,
+      "mean_ms": 61.9,
+      "p95_ms": 96.9,
+      "max_ms": 96.9
+    },
+    {
+      "tool": "browser_cookie",
+      "n": 4,
+      "mean_ms": 61.1,
+      "p95_ms": 71.2,
+      "max_ms": 71.2
+    },
+    {
+      "tool": "browser_select_option",
+      "n": 6,
+      "mean_ms": 60.6,
+      "p95_ms": 67.2,
+      "max_ms": 67.2
+    },
+    {
+      "tool": "browser_tabs",
+      "n": 4,
+      "mean_ms": 51.7,
+      "p95_ms": 125.5,
+      "max_ms": 125.5
+    },
+    {
+      "tool": "browser_cdp",
+      "n": 7,
+      "mean_ms": 43.8,
+      "p95_ms": 111.3,
+      "max_ms": 111.3
+    },
+    {
+      "tool": "browser_evaluate",
+      "n": 6,
+      "mean_ms": 43.4,
+      "p95_ms": 70.4,
+      "max_ms": 70.4
+    },
+    {
+      "tool": "browser_navigate",
+      "n": 2,
+      "mean_ms": 26.3,
+      "p95_ms": 46.7,
+      "max_ms": 46.7
+    },
+    {
+      "tool": "(client)",
+      "n": 4,
+      "mean_ms": 1.6,
+      "p95_ms": 2.7,
+      "max_ms": 2.7
+    }
+  ],
+  "latency_mean_ms": 106.5,
+  "unsupported": [
+    {
+      "id": "drag-drop",
+      "capability": "Drag and drop (HTML5 drag events or mouse press-move-release)",
+      "tool": null,
+      "reason": "No browser_drag tool. CDP offers Input.dispatchDragEvent (gated by Input.setInterceptDrags) and plain mouse move sequences, but neither is wired to a tool."
+    },
+    {
+      "id": "storage",
+      "capability": "localStorage / sessionStorage / IndexedDB inspection and mutation",
+      "tool": null,
+      "reason": "No storage tool. Readable through browser_evaluate, but there is no set/clear/origin-listing contract a client can rely on."
+    },
+    {
+      "id": "downloads",
+      "capability": "Download interception and file retrieval",
+      "tool": null,
+      "reason": "No download tool. Browser.setDownloadBehavior exists in CDP, but the server has no filesystem contract for handing the bytes back."
+    },
+    {
+      "id": "network-log",
+      "capability": "Network request/response inspection and console message capture",
+      "tool": null,
+      "reason": "Network/Log domains are never enabled and the CDP helper drops events (messages without an id are discarded), so request logs and console output are not observable through the MCP surface."
+    },
+    {
+      "id": "dialog-handling",
+      "capability": "Native JavaScript dialog (alert/confirm/prompt) accept or dismiss",
+      "tool": null,
+      "reason": "No browser_handle_dialog tool and Page.javascriptDialogOpening is never handled, so a blocking alert stalls later CDP work until Chrome times out."
+    },
+    {
+      "id": "scroll-inner-container",
+      "capability": "Scroll a nested scroll container by ref",
+      "tool": "browser_scroll",
+      "reason": "browser_scroll always drives window (scrollIntoView/scrollBy/scrollTo); an inner overflow container can only move through browser_cdp or browser_evaluate."
+    },
+    {
+      "id": "window-control",
+      "capability": "Resize, move or minimize the browser window",
+      "tool": null,
+      "reason": "Viewport can be emulated with browser_cdp Emulation.setDeviceMetricsOverride, but Browser.setWindowBounds has no tool."
+    },
+    {
+      "id": "bulk-form-fill",
+      "capability": "Bulk multi-field form fill in one call",
+      "tool": null,
+      "reason": "Only per-ref browser_type exists; bulk filling stays an orchestration concern of the client."
+    },
+    {
+      "id": "pdf-export-tool",
+      "capability": "First-class PDF export",
+      "tool": null,
+      "reason": "Page.printToPDF works through browser_cdp (covered by a case), but there is no dedicated tool, so the PDF arrives as base64 inside a text body."
+    },
+    {
+      "id": "highlight-annotation",
+      "capability": "Highlight or annotate elements before screenshotting",
+      "tool": null,
+      "reason": "No overlay/annotation helper; agents must inject CSS through browser_evaluate."
+    }
+  ],
+  "xfail": [],
+  "by_category": {
+    "lifecycle": {
+      "pass": 4
+    },
+    "navigation": {
+      "pass": 7
+    },
+    "inspection": {
+      "pass": 6
+    },
+    "pointer": {
+      "pass": 7,
+      "contract": 1
+    },
+    "input": {
+      "pass": 6,
+      "contract": 1
+    },
+    "select": {
+      "pass": 10
+    },
+    "scroll": {
+      "pass": 6
+    },
+    "wait": {
+      "pass": 7
+    },
+    "frames": {
+      "pass": 6
+    },
+    "eval": {
+      "pass": 6
+    },
+    "capture": {
+      "pass": 3
+    },
+    "cookies": {
+      "pass": 4
+    },
+    "upload": {
+      "pass": 4,
+      "contract": 1
+    },
+    "raw-cdp": {
+      "pass": 6
+    },
+    "tabs": {
+      "pass": 8
+    }
+  }
+}

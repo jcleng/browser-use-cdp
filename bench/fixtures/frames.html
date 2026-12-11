@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bench iframe parent</title>
+<style>
+  body { font-family: system-ui, sans-serif; padding: 8px; margin: 0; }
+  iframe { width: 420px; height: 120px; border: 1px solid #999; display: block; }
+  #frame-message { margin: 4px 0; }
+</style>
+</head>
+<body>
+  <!-- Both frames sit at the very top of the document: a click test must not
+       depend on the viewport height, because an element below the fold is a
+       scrolling problem, not a frame problem. -->
+  <p id="frame-message">no-message</p>
+  <!-- Record what the cross-origin child posts back; the parent cannot read the
+       child's DOM, so this message is the observable proof a click ran there. -->
+  <script>
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.bench) {
+        document.getElementById('frame-message').textContent = e.data.bench;
+      }
+    });
+  </script>
+  <!-- Served from the same host, so SNAPSHOT_JS walks it through contentDocument. -->
+  <iframe id="frame-same" src="/frame-same.html"></iframe>
+  <!-- Served from an alias host of the same fixture server, so site isolation puts
+       it out of process and only CDP / isolated worlds can reach it. -->
+  <iframe id="frame-cross" src="{CROSS_ORIGIN_BASE}/frame-cross.html"></iframe>
+</body>
+</html>

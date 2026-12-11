@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bench dynamic</title>
+</head>
+<body>
+  <h1 id="dyn-title">dynamic page</h1>
+  <p>
+    This page exercises state changes that must survive a navigation, and async
+    conditions that browser_wait_for has to observe.
+  </p>
+  <p><a id="back-link" href="/static.html">Back to the static page</a></p>
+  <p><a id="nav-dyn2" href="/dyn.html">Reload this page</a></p>
+  <div id="initial">initial marker</div>
+  <button id="append" onclick="
+      const d = document.createElement('div');
+      d.id = 'appended'; d.className = 'appended';
+      d.textContent = 'appended element';
+      document.body.appendChild(d);">Append element</button>
+  <button id="async-add" onclick="setTimeout(() => {
+      const d = document.createElement('div');
+      d.id = 'async-el'; d.className = 'async-el';
+      d.textContent = 'arrived async';
+      document.body.appendChild(d); }, 400);">Async add</button>
+  <button id="async-remove" onclick="setTimeout(() => {
+      document.getElementById('initial').remove(); }, 400);">Async remove</button>
+  <button id="hash-change" onclick="location.hash = '#' + Date.now();">Change hash</button>
+  <span id="status">idle</span>
+  <input id="dyn-input" type="text" placeholder="dynamic input">
+</body>
+</html>

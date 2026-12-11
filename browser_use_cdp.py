@@ -69,12 +69,32 @@ class CDP:
                     raise RuntimeError(msg["error"].get("message", str(msg["error"])))
                 return msg.get("result", {})
 
+    @staticmethod
+    def exception_message(details: dict) -> str:
+        """Best readable text from CDP exceptionDetails.
+
+        Chrome sets `text` to the useless literal "Uncaught" for a thrown Error;
+        the real message lives on `exception.description` (or nested in
+        `exception.preview.properties` for objects).
+        """
+        message = details.get("text") or ""
+        exception = details.get("exception") or {}
+        detail = exception.get("description") or ""
+        if not detail:
+            for prop in (exception.get("preview") or {}).get("properties") or []:
+                if prop.get("name") == "message":
+                    detail = prop.get("value") or ""
+                    break
+        if detail and detail not in message:
+            return f"{message}: {detail}" if message else detail
+        return message or "JavaScript evaluation failed"
+
     async def js(self, expression: str):
         result = await self.call("Runtime.evaluate", {
             "expression": expression, "returnByValue": True, "awaitPromise": True,
         })
         if "exceptionDetails" in result:
-            raise RuntimeError(result["exceptionDetails"].get("text", "JavaScript evaluation failed"))
+            raise RuntimeError(self.exception_message(result["exceptionDetails"]))
         return result.get("result", {}).get("value")
 
 async def json_url(path: str, method: str = "GET"):
@@ -233,6 +253,13 @@ SNAPSHOT_JS = r'''(() => {
     const target = e.offsetParent || e.getBoundingClientRect().width > 0;
     return !!target;
   }
+  // display: none removes the box entirely; such a control cannot be clicked at
+  // all until its container is revealed, and listing it invites an impossible
+  // ref. visibility:hidden and opacity:0 keep the box, so they stay listed.
+  function boxless(e){
+    return (!e.getClientRects || !e.getClientRects().length)
+      || getComputedStyle(e).display === 'none';
+  }
   function label(e){
     const byFor = e.id ? document.querySelector('label[for="' + CSS.escape(e.id) + '"]') : null;
     if (byFor) return txt(byFor.innerText);
@@ -258,7 +285,7 @@ SNAPSHOT_JS = r'''(() => {
     const role = (e.getAttribute && e.getAttribute('role')) || ROLES[e.tagName] || '';
     const interactive = INTERACTIVE[e.tagName] || (e.hasAttribute && e.hasAttribute('onclick'))
       || (e.getAttribute && e.getAttribute('tabindex') !== null);
-    const vis = visible(e);
+    const vis = visible(e) || boxless(e);
     if((role || interactive) && vis){
       const name = nameOf(e).slice(0,160);
       const effectiveRole = role || e.tagName.toLowerCase();
@@ -271,6 +298,7 @@ SNAPSHOT_JS = r'''(() => {
       const ref = 'e' + (++n);
       e.setAttribute('data-abu-ref', ref);
       const item = {ref, role: effectiveRole, name};
+      if (!visible(e)) item.hidden = true;
       const tag = e.tagName;
       if (tag === 'INPUT') { item.type = e.type; if (e.type === 'checkbox' || e.type === 'radio') item.checked = e.checked; }
       if (tag === 'BUTTON' || tag === 'INPUT') { if (e.disabled) item.disabled = true; }
@@ -293,6 +321,12 @@ SNAPSHOT_JS = r'''(() => {
     }
     for(const c of e.children || []) walk(c, depth+1);
   }
+  // Stamp a per-document token so a stale-ref check can prove the document was
+  // replaced. It must be planted at snapshot time on the document the refs come
+  // from; planting it later can land on a newer document and make stale refs
+  // look valid.
+  const docToken = String(Math.random()).slice(2);
+  document.documentElement.setAttribute('data-abu-doc', docToken);
   walk(document.body);
   return out;
 })()'''
@@ -333,7 +367,9 @@ class BrowserSession:
         # explain itself ("page changed, snapshot again") instead of surfacing a
         # bare "ref not found".
         self._ref_url: str | None = None
-        self._ref_doc_id: int | None = None
+        self._ref_doc_id: str | None = None
+        self._prev_ref_url: str | None = None
+        self._prev_ref_doc_id: str | None = None
         self._ref_count = 0
         # Cross-origin iframe support. Same-origin frames are walked by SNAPSHOT_JS
         # directly; cross-origin ones are only reachable over CDP, so each gets an
@@ -656,7 +692,7 @@ class BrowserSession:
             "awaitPromise": True,
         })
         if "exceptionDetails" in result:
-            raise RuntimeError(result["exceptionDetails"].get("text", "frame evaluation failed"))
+            raise RuntimeError(CDP.exception_message(result["exceptionDetails"]))
         return result.get("result", {}).get("value")
 
     async def _js_in_session(self, session_id: str, expression: str):
@@ -668,7 +704,7 @@ class BrowserSession:
             "awaitPromise": True,
         }, session_id=session_id)
         if "exceptionDetails" in result:
-            raise RuntimeError(result["exceptionDetails"].get("text", "frame evaluation failed"))
+            raise RuntimeError(CDP.exception_message(result["exceptionDetails"]))
         return result.get("result", {}).get("value")
 
     async def snapshot_tab(self, tab_id: str):
@@ -748,11 +784,18 @@ class BrowserSession:
                     item["frameUrl"] = shorten_frame_url(url)
                 items.append(item)
 
-        # Remember which document produced these refs.
+        # Remember which document produced these refs. `_prev_*` keeps the last
+        # *different* document: navigation must stay explainable even after a
+        # fresh snapshot has already advanced the ledger, so a ref from any
+        # document other than the newest one is stale rather than "not found".
         try:
-            self._ref_url = await self.browser.js("location.href")
-            self._ref_doc_id = await self._document_marker()
+            new_url = await self.browser.js("location.href")
+            new_marker = await self._document_marker()
+            if new_marker != self._ref_doc_id:
+                self._prev_ref_url, self._prev_ref_doc_id = self._ref_url, self._ref_doc_id
+            self._ref_url, self._ref_doc_id = new_url, new_marker
         except Exception:
+            self._prev_ref_url, self._prev_ref_doc_id = self._ref_url, self._ref_doc_id
             self._ref_url, self._ref_doc_id = None, None
         self._ref_count = len(items)
         # Return an object rather than a bare array so callers can see at a glance
@@ -774,32 +817,49 @@ class BrowserSession:
         Comparing this against the snapshot-time marker distinguishes "the page
         moved on and your refs are stale" from "that ref never existed". The
         marker must stay stable across plain evaluation calls but change on
-        navigation, so it combines the URL with a per-document random token that
-        SNAPSHOT_JS plants on the document.
+        navigation, so it combines the URL with a token that SNAPSHOT_JS plants on
+        the document.
+
+        The token is never planted here. Planting it lazily during a stale-ref
+        check would stamp the *new* document with the marker that the *old*
+        snapshot recorded if both documents happened to be read under the same
+        URL, which silently makes ancient refs look valid.
         """
         return await self.browser.js(
             "(()=>{const d=document;"
-            "if(!d.documentElement.hasAttribute('data-abu-doc')){"
-            "d.documentElement.setAttribute('data-abu-doc', String(Math.random()).slice(2));}"
-            "return d.location.href + '|' + d.documentElement.getAttribute('data-abu-doc');})()"
+            "return d.location.href + '|' + (d.documentElement.getAttribute('data-abu-doc')||'');})()"
         )
 
     async def explain_stale_ref(self, ref: str) -> str:
-        """Build a helpful message for a ref lookup that failed."""
+        """Build a helpful message for a ref lookup that failed.
+
+        Refs are renumbered on every snapshot, so the server cannot prove which
+        document a caller's ref came from. What it does know is whether the
+        current document is the same one the newest snapshot described. If not,
+        the ref cannot be from that snapshot and is reported as stale. If a
+        snapshot has ever replaced a different document in this session, a
+        missing ref is *most likely* left over from before that change, and the
+        message says so without claiming certainty.
+        """
         try:
             current_url = await self.browser.js("location.href")
             current_marker = await self._document_marker()
         except Exception:
             return (f"ref {ref} is not available: the page is navigating or was "
                     f"closed. Call browser_snapshot to get fresh refs.")
-        if self._ref_count and (current_url != self._ref_url or current_marker != self._ref_doc_id):
-            if current_url != self._ref_url:
-                change = f"the page navigated from {self._ref_url!r} to {current_url!r}"
-            else:
-                change = "the page reloaded or replaced its document"
+        current = current_marker
+        if current and self._ref_doc_id and current != self._ref_doc_id:
+            previous = self._prev_ref_url or self._ref_url or "an earlier page"
+            change = f"the page navigated from {previous!r} to {current_url!r}"
             return (f"ref {ref} is stale: {change}, so the refs from the previous "
                     f"snapshot no longer exist. Refs never survive navigation, reload or "
                     f"any document replacement. Call browser_snapshot and use the new refs.")
+        if self._prev_ref_doc_id and self._prev_ref_doc_id != self._ref_doc_id:
+            previous = self._prev_ref_url or "an earlier page"
+            return (f"ref {ref} is stale: the latest snapshot replaced the document that "
+                    f"was at {previous!r}, and refs are renumbered on every snapshot. If "
+                    f"this ref was taken before that navigation it no longer exists; call "
+                    f"browser_snapshot and use the refs it returns.")
         return (f"ref {ref} not found in the current page. It may have been removed "
                 f"or never existed. Call browser_snapshot to list current elements.")
 
@@ -823,7 +883,9 @@ class BrowserSession:
 
         Main-frame refs run in the page context. Frame-prefixed refs run inside that
         frame, either in its isolated world (same-process cross-origin frame) or in
-        its attached OOPIF session.
+        its attached OOPIF session. Callers pass expressions that tolerate a null
+        element (they return null/false instead of throwing) so the actionable
+        "ref is stale / not found" message comes from explain_missing_ref.
         """
         alias, _ = split_ref(ref)
         if alias is None:
@@ -836,9 +898,14 @@ class BrowserSession:
                     f"frame {alias} is no longer available (it was removed or the page "
                     f"changed). Call browser_snapshot and use the new refs."
                 )
-        if alias in self._frame_sessions:
-            return await self._js_in_session(self._frame_sessions[alias]["sessionId"], expression)
-        return await self._js_in_context(self._frame_contexts[alias], expression)
+        try:
+            if alias in self._frame_sessions:
+                return await self._js_in_session(self._frame_sessions[alias]["sessionId"], expression)
+            return await self._js_in_context(self._frame_contexts[alias], expression)
+        except RuntimeError as e:
+            # An element was removed from a live frame while it stayed attached;
+            # treat it as a missing ref rather than a raw CDP exception.
+            raise RuntimeError(await self.explain_missing_ref(ref)) from e
 
     async def maybe_snapshot(self, args: dict, snapshot_text: str | None = None):
         """Return the full snapshot only when the caller asked for it.
@@ -851,19 +918,27 @@ class BrowserSession:
             return await self.snapshot()
         return snapshot_text or "ok"
 
-    async def wait_ready(self, timeout: float = 15.0):
+    async def wait_ready(self, timeout: float = 15.0, expected_url: str | None = None):
         """Wait for the page to finish loading instead of a fixed sleep.
 
         The old code slept 250ms after Page.navigate, which raced pages that were
         still at readyState 'interactive' and produced empty snapshots.
+
+        When expected_url is given, the *old* document must be gone before the
+        wait can succeed. Page.navigate is asynchronous: the previous document
+        still reports readyState 'complete' for a moment after the call, so
+        accepting that state would run a snapshot against the page that is being
+        left behind. That stale snapshot is what made refs from the previous page
+        look current.
         """
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
             try:
                 state = await self.browser.js("document.readyState")
+                url = await self.browser.js("location.href")
             except Exception:
-                state = None
-            if state == "complete":
+                state, url = None, None
+            if state == "complete" and (expected_url is None or url == expected_url):
                 return True
             await asyncio.sleep(0.1)
         log.warning("wait_ready timed out after %.1fs", timeout)
@@ -872,25 +947,55 @@ class BrowserSession:
     async def element_box(self, ref: str):
         """Center coordinates of a ref'd element in CSS pixels of the top viewport.
 
-        For elements inside a cross-origin frame the rect returned by
-        getBoundingClientRect() is relative to that frame's own viewport, so the
-        frame's offset inside the top document is added to get real mouse
-        coordinates.
+        getBoundingClientRect() is relative to the element's own frame viewport,
+        so every enclosing frame's offset has to be added to reach the top-level
+        coordinates Input.dispatchMouseEvent expects. Same-origin frames are
+        chained through frameElement from inside the frame's document; a
+        cross-origin frame cannot be walked from JS, so its offset is measured
+        from the top document instead.
         """
         expr = (f"(()=>{{const e={ref_expr(ref)};if(!e)return null;"
                 "e.scrollIntoView({block:'center',inline:'center'});"
                 "const r=e.getBoundingClientRect();"
-                "return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width,h:r.height};})()")
+                # Walk out of same-origin frame nesting, adding each frame's offset.
+                # The walk must start at the element's *own* window: this script
+                # runs in the top frame, where window.frameElement is null, so
+                # starting there would miss the iframe offset entirely. frameElement
+                # is null at the top window; a cross-origin parent throws and stops
+                # the walk, which is what we want here.
+                "let ox=0, oy=0, w=(e.ownerDocument&&e.ownerDocument.defaultView)||window;"
+                "try { while (w && w.frameElement) {"
+                "  const fr = w.frameElement.getBoundingClientRect();"
+                "  ox += fr.left; oy += fr.top; w = w.parent; } } catch (_) {}"
+                "return {x:r.left+r.width/2+ox,y:r.top+r.height/2+oy,w:r.width,h:r.height};})()")
         value = await self.js_for_ref(ref, expr)
         if not value:
             raise RuntimeError(await self.explain_missing_ref(ref))
         alias, _ = split_ref(ref)
         if alias is not None:
-            offset = await self._frame_offset(alias)
-            if offset:
-                value["x"] += offset[0]
-                value["y"] += offset[1]
+            # A cross-origin frame is a separate target. The coordinates inside
+            # it are relative to *its* viewport, and Input events must be sent to
+            # that target's session; Chrome does not route page-target mouse
+            # events into an out-of-process frame. The offset is therefore only
+            # meaningful for same-process frames, where events still cross over.
+            if alias not in self._frame_sessions:
+                offset = await self._frame_offset(alias)
+                if offset:
+                    value["x"] += offset[0]
+                    value["y"] += offset[1]
         return value
+
+    async def _input_dispatch(self, alias: str | None, method: str, params: dict):
+        """Send an Input command to the ref's frame session when it is an OOPIF.
+
+        For an out-of-process iframe, page-target Input events never reach the
+        frame, so the command goes to the frame's attached session instead. Its
+        coordinates are already in the frame's own viewport for this case.
+        """
+        if alias is not None and alias in self._frame_sessions:
+            conn = await self._browser_connection()
+            return await conn.call(method, params, session_id=self._frame_sessions[alias]["sessionId"])
+        return await self.browser.call(method, params)
 
     async def _frame_offset(self, alias: str):
         """Offset of a child frame's viewport inside the top-level viewport."""
@@ -915,18 +1020,56 @@ class BrowserSession:
         return None
 
     async def mouse_click(self, ref: str, button: str = "left", click_count: int = 1):
-        """Click through Input.dispatchMouseEvent so real mouse handlers fire."""
+        """Click through Input.dispatchMouseEvent so real mouse handlers fire.
+
+        The sequence is move-then-press-then-release. Starting with mousePressed
+        works for plain elements but misses the hit-test the browser performs for
+        nested frames and for elements that only become clickable under the
+        pointer, so the move comes first. `buttons` is the bitmask CDP expects on
+        every event (1 left, 2 right, 4 middle), without it hover state and
+        drag/hit-testing on some builds never update.
+
+        An element inside an out-of-process (cross-origin) iframe is clicked
+        through that frame's own session: page-target Input events are not routed
+        into a separate renderer process.
+        """
         box = await self.element_box(ref)
-        for evt in ("mousePressed", "mouseReleased"):
-            await self.browser.call("Input.dispatchMouseEvent", {
-                "type": evt, "x": box["x"], "y": box["y"],
-                "button": button, "clickCount": click_count,
-            })
+        alias = split_ref(ref)[0]
+        mask = {"left": 1, "right": 2, "middle": 4}.get(button, 1)
+        for params in (
+            {"type": "mouseMoved", "x": box["x"], "y": box["y"], "button": "none", "buttons": 0},
+            {"type": "mousePressed", "x": box["x"], "y": box["y"],
+             "button": button, "buttons": mask, "clickCount": click_count},
+            {"type": "mouseReleased", "x": box["x"], "y": box["y"],
+             "button": button, "buttons": 0, "clickCount": click_count},
+        ):
+            await self._input_dispatch(alias, "Input.dispatchMouseEvent", params)
         return True
 
-    async def key(self, key: str):
-        await self.browser.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": key})
-        await self.browser.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": key})
+    # Named keys need their real text and virtual key code. A bare keyDown with
+    # only `key` never reaches the browser's default action, so pressing Enter
+    # to submit a form silently does nothing.
+    KEY_CODES = {
+        "Enter": (13, "\r", "Enter"),
+        "Tab": (9, "", "Tab"),
+        "Escape": (27, "", "Escape"),
+        "Backspace": (8, "", "Backspace"),
+        "ArrowUp": (38, "", "ArrowUp"),
+        "ArrowDown": (40, "", "ArrowDown"),
+        "ArrowLeft": (37, "", "ArrowLeft"),
+        "ArrowRight": (39, "", "ArrowRight"),
+        "Space": (32, " ", "Space"),
+        " ": (32, " ", "Space"),
+    }
+
+    async def key(self, key: str, alias: str | None = None):
+        code, text, named = self.KEY_CODES.get(key, (0, key if len(key) == 1 else "", key))
+        params: dict[str, Any] = {"key": key, "code": named, "windowsVirtualKeyCode": code}
+        if text:
+            params["text"] = text
+            params["unmodifiedText"] = text
+        await self._input_dispatch(alias, "Input.dispatchKeyEvent", {**params, "type": "keyDown"})
+        await self._input_dispatch(alias, "Input.dispatchKeyEvent", {**params, "type": "keyUp"})
 
     async def navigate_history(self, delta: int, args: dict):
         hist = await self.browser.call("Page.getNavigationHistory", {})
@@ -973,9 +1116,9 @@ class BrowserSession:
         limit = int(args.get("maxLength") or 20000)
         if args.get("ref"):
             ref = args["ref"]
-            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+            if not await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};return !!e}})()"):
                 raise RuntimeError(await self.explain_missing_ref(ref))
-            expr = f"(()=>{{const e={ref_expr(ref)};return (e.innerText||e.value||e.textContent||'').trim();}})()"
+            expr = f"(()=>{{const e={ref_expr(ref)};if(!e)return '';return (e.innerText||e.value||e.textContent||'').trim();}})()"
             value = await self.js_for_ref(ref, expr) or ""
         else:
             value = await self.browser.js("(() => document.body ? document.body.innerText : '')()") or ""
@@ -986,9 +1129,9 @@ class BrowserSession:
     async def scroll(self, args: dict):
         if args.get("ref"):
             ref = args["ref"]
-            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+            if not await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};return !!e}})()"):
                 raise RuntimeError(await self.explain_missing_ref(ref))
-            await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};e.scrollIntoView({{block:'center'}});return true}})()")
+            await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};if(!e)return false;e.scrollIntoView({{block:'center'}});return true}})()")
         elif args.get("down") or args.get("up"):
             pages = int(args.get("down") or 0) - int(args.get("up") or 0)
             await self.browser.js(f"window.scrollBy(0, window.innerHeight * {pages}); true")
@@ -1002,10 +1145,11 @@ class BrowserSession:
 
     async def select_option(self, args: dict):
         ref, values = args["ref"], args["values"]
-        if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+        if not await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};return !!e}})()"):
             raise RuntimeError(await self.explain_missing_ref(ref))
         result = await self.js_for_ref(ref,
             "(()=>{const e=" + ref_expr(ref) + ";"
+            "if(!e)return {missing:true};"
             "if(e.tagName!=='SELECT')throw new Error('not a select: '+e.tagName);"
             "const want=" + json.dumps(values) + ";const picked=[];"
             "for(const o of e.options){if(want.includes(o.value)||want.includes((o.text||'').trim())){o.selected=true;picked.push(o.value);}}"
@@ -1013,6 +1157,8 @@ class BrowserSession:
             "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));"
             "return {selected:Array.from(e.selectedOptions).map(o=>o.value)};})()"
         )
+        if isinstance(result, dict) and result.get("missing"):
+            raise RuntimeError(await self.explain_missing_ref(ref))
         return await self.maybe_snapshot(args, "selected " + json.dumps(result, ensure_ascii=False))
 
     async def cookies(self, args: dict):
@@ -1040,22 +1186,46 @@ class BrowserSession:
             return "cookies cleared"
         raise RuntimeError(f"unknown browser_cookie action: {action}")
 
+    async def _find_node_in_documents(self, root_id: int, local_ref: str):
+        """Resolve a ref's nodeId, including elements inside same-origin frames.
+
+        A same-origin iframe has its own Document node in the DOM tree, so a
+        query scoped to the top document's root misses elements inside it.
+        DOM.performSearch walks the whole tree instead, which is what makes
+        uploads work for an input nested in a same-origin frame (a shadow-DOM
+        input is found the same way).
+        """
+        selector = f'[data-abu-ref="{local_ref}"]'
+        found = await self.browser.call("DOM.querySelector", {"nodeId": root_id, "selector": selector})
+        node_id = found.get("nodeId")
+        if node_id:
+            return node_id
+        search = await self.browser.call("DOM.performSearch", {"query": selector})
+        search_id, count = search.get("searchId"), search.get("resultCount", 0)
+        if not search_id or not count:
+            return None
+        try:
+            matches = await self.browser.call("DOM.getSearchResults", {
+                "searchId": search_id, "fromIndex": 0, "toIndex": count,
+            })
+            ids = matches.get("nodeIds") or []
+            return ids[0] if ids else None
+        finally:
+            await self.browser.call("DOM.discardSearchResults", {"searchId": search_id})
+
     async def upload_file(self, args: dict):
         ref, paths = args["ref"], args["paths"]
-        _, local_ref = split_ref(ref)
-        doc = await self.browser.call("DOM.getDocument", {"depth": -1, "pierce": True})
-        node = await self.browser.call("DOM.querySelector", {
-            "nodeId": doc["root"]["nodeId"],
-            "selector": f'[data-abu-ref="{local_ref}"]',
-        })
-        node_id = node.get("nodeId")
+        local_ref = split_ref(ref)[1]
+        # Walk the main document and same-origin frames for the node id: a
+        # display:none or in-iframe file input is not reachable any other way,
+        # and DOM.getDocument(pierce) only crosses shadow roots.
+        node = await self.browser.call("DOM.getDocument", {"depth": -1, "pierce": True})
+        node_id = await self._find_node_in_documents(node["root"]["nodeId"], local_ref)
         if not node_id:
-            # The element may live in a cross-origin frame, where DOM.querySelector
-            # on the top document cannot see it.
             raise RuntimeError(
-                f"file input {ref} was not found in the top document. "
-                f"browser_upload_file only works on file inputs in the main frame; "
-                f"refs inside cross-origin iframes cannot be targeted for upload."
+                f"file input {ref} was not found in the top document or a same-origin "
+                f"frame. browser_upload_file cannot target file inputs inside a "
+                f"cross-origin iframe."
             )
         await self.browser.call("DOM.setFileInputFiles", {"nodeId": node_id, "files": paths})
         return await self.maybe_snapshot(args, f"attached {len(paths)} file(s) to {ref}")
@@ -1116,8 +1286,20 @@ class BrowserSession:
     async def _dispatch(self, name: str, args: dict):
         b = await self.ready()
         if name == "browser_navigate":
-            await b.call("Page.navigate", {"url": args["url"]})
-            await self.wait_ready()
+            url = args["url"]
+            # Reject obviously malformed input with a message that names it,
+            # instead of letting Page.navigate answer with a generic rejection.
+            # Only reject strings that have no scheme and are not a bare host:
+            # relative paths, about: and data: URLs must keep working.
+            parsed = urlsplit(url)
+            if not parsed.scheme and not url.startswith(("/", "./", "../")):
+                raise RuntimeError(f"Cannot navigate to invalid URL: {url!r}")
+            result = await b.call("Page.navigate", {"url": url})
+            if result.get("errorText"):
+                raise RuntimeError(f"Cannot navigate to {url!r}: {result['errorText']}")
+            # Wait for the *new* document: Page.navigate is asynchronous and the
+            # previous page keeps reporting complete for a moment.
+            await self.wait_ready(expected_url=url)
             # The returned snapshot carries fresh refs for the new document, so tell
             # the caller explicitly that any previously held refs are dead.
             return await self.snapshot()
@@ -1131,7 +1313,7 @@ class BrowserSession:
             click_count = int(args.get("clickCount") or 1)
             try:
                 await self.mouse_click(ref, button, click_count)
-                detail = f"clicked {ref} (real mouse, {button})"
+                detail = f"clicked {ref} (real mouse, {button}, clickCount={click_count})"
             except RuntimeError as e:
                 # Fall back to a DOM click for elements with no layout box
                 # (e.g. an element in a collapsed container). A stale ref cannot be
@@ -1141,28 +1323,32 @@ class BrowserSession:
                 if not ok:
                     raise RuntimeError(await self.explain_missing_ref(ref)) from e
                 await self.js_for_ref(ref, f"(()=>{{let e={ref_expr(ref)};e.click();return true}})()")
-                detail = f"clicked {ref} (DOM fallback)"
+                detail = f"clicked {ref} (DOM fallback, clickCount={click_count})"
             return await self.maybe_snapshot(args, detail)
         if name == "browser_type":
             ref = args["ref"]
-            if not await self.js_for_ref(ref, f"(()=>!!{ref_expr(ref)})()"):
+            if not await self.js_for_ref(ref, f"(()=>{{const e={ref_expr(ref)};return !!e}})()"):
                 raise RuntimeError(await self.explain_missing_ref(ref))
             target_expr = ref_expr(ref)
             # Focus, clear and seed the value inside the element's own frame, then
             # insert real keystrokes so framework listeners observe the input.
-            await self.js_for_ref(ref, f"(()=>{{let e={target_expr};e.focus();"
-                                      "if('value' in e)e.value='';"
-                                      "e.dispatchEvent(new Event('input',{bubbles:true}));return true})()")
-            await b.call("Input.insertText", {"text": args["text"]})
+            prepared = await self.js_for_ref(ref, f"(()=>{{const e={target_expr};if(!e)return false;"
+                                                 "e.focus();"
+                                                 "if('value' in e)e.value='';"
+                                                 "e.dispatchEvent(new Event('input',{bubbles:true}));return true;})()")
+            if not prepared:
+                raise RuntimeError(await self.explain_missing_ref(ref))
+            await self._input_dispatch(split_ref(ref)[0], "Input.insertText", {"text": args["text"]})
             if args.get("submit"):
-                await self.key("Enter")
+                await self.key("Enter", alias=split_ref(ref)[0])
             return await self.maybe_snapshot(args, f"typed into {args['ref']}")
         if name == "browser_press_key":
             await self.key(args["key"])
             return await self.maybe_snapshot(args, f"pressed {args['key']}")
         if name == "browser_hover":
             box = await self.element_box(args["ref"])
-            await b.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": box["x"], "y": box["y"]})
+            await self._input_dispatch(split_ref(args["ref"])[0], "Input.dispatchMouseEvent",
+                                       {"type": "mouseMoved", "x": box["x"], "y": box["y"]})
             await asyncio.sleep(0.15)
             return await self.maybe_snapshot(args, f"hovered {args['ref']}")
         if name == "browser_select_option":
@@ -1230,9 +1416,15 @@ class BrowserSession:
                 for i, t in enumerate(ts)
             )
         if name == "browser_evaluate":
-            fn, arg = args["function"], (ref_expr(args["ref"]) if args.get("ref") else "undefined")
-            expr = f"(async()=>{{let f=({fn});return typeof f==='function'?await f({arg}):f}})()"
-            value = await (self.js_for_ref(args["ref"], expr) if args.get("ref") else b.js(expr))
+            fn = args["function"]
+            if args.get("ref"):
+                # Pass null instead of a throwing lookup so a removed element is
+                # reported by explain_missing_ref, not as a bare page error.
+                expression = f"(async()=>{{let f=({fn});const el={ref_expr(args['ref'])};return typeof f==='function'?await f(el||undefined):f}})()"
+                value = await self.js_for_ref(args["ref"], expression)
+            else:
+                expression = f"(async()=>{{let f=({fn});return typeof f==='function'?await f(undefined):f}})()"
+                value = await b.js(expression)
             return json.dumps(value, ensure_ascii=False)
         if name == "browser_take_screenshot":
             return await self.screenshot(args)

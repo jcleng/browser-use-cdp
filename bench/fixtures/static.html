@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bench static</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 0 auto; padding: 16px; }
+  #hoverable:hover { background: #d0f0d0; }
+  .hidden-by-default { display: none; }
+  .tooltip-parent:hover .tooltip { display: block; }
+  #tip-parent:hover .tooltip { display: block; }
+  .tooltip { display: none; }
+  #below-fold { margin-top: 3000px; padding: 12px; }
+  #collapse { display: none; }
+  #scroll-pane { height: 120px; overflow: auto; border: 1px solid #ccc; }
+  #scroll-pane-inner { height: 2000px; }
+</style>
+</head>
+<body>
+  <h1 id="title">cdp bench static page</h1>
+  <p id="intro" class="prose">This page deliberately exercises every interactive
+  primitive supported by the benchmark: links, buttons, text inputs, textareas,
+  selects, checkboxes, radios, range, file inputs, hover-only menus, collapsible
+  content and a scrollable container.</p>
+
+  <p><a id="link-dyn" href="/dyn.html">Go to the dynamic page</a></p>
+  <p><a id="link-dup" href="/dyn.html">A second link with the same target</a></p>
+
+  <button id="btn-alert" onclick="document.getElementById('alert-out').textContent='clicked-alert';">Click for alert marker</button>
+  <span id="alert-out">not-clicked</span>
+
+  <button id="btn-dbl" ondblclick="document.getElementById('dbl-out').textContent='dblclick';"
+          onclick="document.getElementById('dbl-out').textContent='single';">Double click me</button>
+  <span id="dbl-out">none</span>
+
+  <div id="ctx-area" style="height:60px;background:#eee;">Right click area
+    <span id="ctx-out">none</span>
+  </div>
+
+  <label for="text-input">Name</label>
+  <input id="text-input" type="text" placeholder="type here">
+  <label for="textarea">Notes</label>
+  <textarea id="textarea" rows="2"></textarea>
+
+  <label for="select-single">Pick one</label>
+  <select id="select-single">
+    <option value="alpha">Alpha Option</option>
+    <option value="beta">Beta Option</option>
+    <option value="gamma">Gamma Option</option>
+  </select>
+
+  <label for="select-multi">Pick many</label>
+  <select id="select-multi" multiple size="3">
+    <option value="one">One</option>
+    <option value="two">Two</option>
+    <option value="three">Three</option>
+  </select>
+
+  <input id="check-plain" type="checkbox"> plain checkbox
+  <label for="check-label">label checkbox</label><input type="checkbox" id="check-label">
+  <div role="checkbox" id="check-styled" tabindex="0" aria-checked="false"
+       onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true');">
+    styled checkbox
+  </div>
+  <div role="switch" id="styled-switch" tabindex="0" aria-checked="false"
+       onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked')==='true'?'false':'true');">toggle switch</div>
+  <input type="radio" name="r" id="radio-a" value="a"> A
+  <input type="radio" name="r" id="radio-b" value="b"> B
+  <input type="range" id="range" min="0" max="100" value="10">
+
+  <input type="file" id="file-input">
+  <input type="file" id="file-input-multi" multiple>
+
+  <div id="hoverable" tabindex="0" style="width:200px;border:1px solid #333;">Hover target</div>
+  <button id="tip-parent" style="width:220px;border:1px solid #333;">Tooltip parent
+    <span class="tooltip" id="tip">tooltip visible</span>
+  </button>
+
+  <div id="hidden-zone" class="hidden-by-default">
+    <button id="hidden-btn">Hidden button</button>
+  </div>
+  <button id="collapse" style="display:none">inside a display:none container, has no box</button>
+
+  <div id="scroll-pane"><div id="scroll-pane-inner">scrollable inner content</div></div>
+
+  <form onsubmit="document.getElementById('form-out').textContent='submitted';return false;">
+    <input id="submit-input" type="text" placeholder="press enter here">
+    <button id="btn-submit" type="submit">Submit form</button>
+  </form>
+  <span id="form-out">not-submitted</span>
+
+  <div id="key-out">no-key</div>
+  <div id="below-fold">Below the fold content</div>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>cross-origin frame</title></head>
+<body>
+  <p id="cross-frame-label">cross-origin frame body</p>
+  <button id="cross-frame-btn" onclick="
+      document.getElementById('cross-frame-out').textContent='cross-frame-clicked';
+      location.hash='clicked';
+      parent.postMessage({bench:'cross-frame-clicked'}, '*');">Cross-origin button</button>
+  <span id="cross-frame-out">none</span>
+  <input id="cross-frame-input" type="text" placeholder="cross origin input">
+</body>
+</html>
